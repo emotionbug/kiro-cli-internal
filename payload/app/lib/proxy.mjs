@@ -1,12 +1,11 @@
 import { spawn } from "node:child_process";
 import { access, readFile, mkdir, writeFile, open, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { pathToFileURL, fileURLToPath } from "node:url";
 import http from "node:http";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { getCACertificates } from "node:tls";
 
-const libDir = fileURLToPath(new URL(".", import.meta.url));
+export const nodeTransportArgs = ["--use-system-ca", `--import=${new URL("./network-bootstrap.mjs", import.meta.url).href}`];
 const proxyKeys = /^(?:https?|all|no)_proxy$|^PX_/i;
 export const LOOPBACK_NO_PROXY = "localhost,127.0.0.1,::1,[::1]";
 export function isLoopback(hostname) {
@@ -93,7 +92,7 @@ export async function startProxy({ bundleRoot, dataDir, config = {}, env = proce
     Object.entries(env).filter(([key]) => !proxyKeys.test(key) && !controlled.test(key)),
   );
   childEnv.NO_PROXY = childEnv.no_proxy = LOOPBACK_NO_PROXY;
-  childEnv.NODE_OPTIONS = `--use-system-ca --import=${JSON.stringify(pathToFileURL(join(libDir, "network-bootstrap.mjs")).href)}`;
+  childEnv.NODE_OPTIONS = nodeTransportArgs.join(" ");
   const inheritedCA = Object.entries(env).find(([key]) => /^NODE_EXTRA_CA_CERTS$/i.test(key))?.[1];
   let extra = "";
   if (network.caFile || inheritedCA) {

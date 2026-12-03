@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { access, lstat, open, readdir, rm } from "node:fs/promises";
+import { access, lstat, open, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -19,18 +19,21 @@ import {
   daemonExecutable,
   initialize,
   json,
+  nodeExecutable,
   ompMachineRoot,
   ompExecutable,
   ompNetworkPolicy,
   pluginExtension,
-  pluginPin,
+  pluginAuthCli,
+  pluginProjection,
   pluginRoot,
-  readPortableCatalog,
+  pluginSetupDevice,
+  readPluginPin,
   runtimeEnv,
   save,
+  trustedOmpArgs,
 } from "./state.mjs";
 
-const node = path.join(bundleRoot, "runtime/node/node.exe");
 const usage = `Kiro Internal: offline-installed Passession -> OMP -> Kiro HTTP
 
 start.cmd                 Start the isolated loopback Passession daemon and its desktop app
@@ -41,7 +44,7 @@ auth.cmd accounts [--json]  List local accounts, profiles and model provider IDs
 auth.cmd profile [--account NAME] [--profile ARN|NAME]  Show or select a profile
 auth.cmd profiles [--account NAME] [--usage]  List assigned profiles and optional quotas
 auth.cmd status|logout [--account NAME]  Local status/logout, no network required
-models.cmd [--account NAME] [--profile ARN|NAME]  Refresh model metadata and daemon catalog
+models.cmd [--account NAME] [--profile ARN|NAME] [--json]  Refresh and show the extension's Kiro models
 usage.cmd [--account NAME] [--profile ARN|NAME]  Read account quota (not a model generation)
 network.cmd               Show network mode (addresses/secrets are not printed)
 network.cmd --mode direct|system|manual [--proxy URL|--pac PATH_OR_URL] [--ca FILE]
@@ -108,6 +111,7 @@ export function argumentsFor(argv) {
 }
 async function trust(state, flags) {
   const file = path.join(state.root, "trust.json");
+  const pluginPin = await readPluginPin();
   if ((await json(file))?.pluginCommit === pluginPin) return;
   let accepted = flags["accept-plugin-code"];
   if (!accepted && process.stdin.isTTY) {
@@ -183,8 +187,8 @@ async function password(state, flags) {
   }
   return hashPassword(value);
 }
-async function child(executable, args, env, { relaySignals = false, stdout = "inherit" } = {}) {
-  const processChild = spawn(executable, args, { env, stdio: ["inherit", stdout, "inherit"], windowsHide: false });
+async function child(executable, args, env, { relaySignals = false } = {}) {
+  const processChild = spawn(executable, args, { env, stdio: "inherit", windowsHide: false });
   const ignore = () => {};
   const stop = () => processChild.kill("SIGTERM");
   // Ctrl+C is delivered to console children by Windows. On POSIX terminals it
@@ -389,46 +393,6 @@ async function authAccount(validate) {
   if (isCancel(value)) throw new DOMException("Authentication cancelled", "AbortError");
   return value.trim();
 }
-async function invalidateAccountCatalog(state, account) {
-  const directory = path.join(state.root, "catalogs");
-  // Profile IDs are alphanumeric; account names may contain hyphens.
-  // Match the entire account component, not a prefix of another account.
-  const files = (await readdir(directory)).filter(
-    (name) => /^kiro-(.+)-[a-z0-9]+\.json$/.exec(name)?.[1] === account,
-  ).map((name) => path.join(directory, name));
-  if (account === "default") files.push(path.join(state.root, "models.json"));
-  await Promise.all(files.map((file) => rm(file, { force: true })));
-}
-async function reload(state, env, stdout) {
-  if ((await daemonStatus(state)).localDaemon !== "stopped") {
-    const code = await child(
-      daemonExecutable,
-      ["daemon", "reload", "--home", state.home, "--json"],
-      nativeEnv(env),
-      { stdout },
-    );
-    if (code)
-      throw new Error(
-        "Configuration saved, but this daemon reload failed. Use stop.cmd then start.cmd; no other Passession/Paseo instance was changed.",
-      );
-  }
-}
-async function reconfigureDaemon(state, env, stdout) {
-  if (await json(path.join(state.home, "config.json"))) {
-    await configureDaemon(state);
-    await reload(state, env, stdout);
-  }
-}
-async function refreshModels(state, env, args = [], stdout) {
-  const code = await child(
-    node,
-    [path.join(bundleRoot, "app/lib/action-worker.mjs"), "models", ...args],
-    env,
-    { relaySignals: true, stdout },
-  );
-  await reconfigureDaemon(state, env, stdout);
-  return code;
-}
 async function freePort(port) {
   const server = createServer();
   await new Promise((resolve, reject) => {
@@ -570,7 +534,7 @@ async function start(state, flags) {
             daemonStartedAt: ready.startedAt,
           });
           console.log(
-            `Passession -> OMP -> Kiro HTTP ready: ${ready.listen}\nKeep this window open. stop.cmd stops only this private daemon.\nUse auth.cmd login then models.cmd if the account model list is empty.`,
+            `Passession -> OMP -> Kiro HTTP ready: ${ready.listen}\nKeep this window open. stop.cmd stops only this private daemon.\nSign in through Kiro HTTP in Passession, /kiro-login in omp.cmd, or auth.cmd login for CLI recovery.`,
           );
           if (!flags["no-app"])
             await launchApp(state).catch((error) =>
@@ -683,16 +647,23 @@ async function doctor(state, flags) {
     [native.plugin?.extension, pluginExtension],
   ])
     if (entry !== relative(file)) throw new Error(`Bundle layout mismatch: ${relative(file)}`);
-  if (native.plugin.commit !== pluginPin)
+  const pluginPin = await readPluginPin();
+  if (native.plugin.commit !== pluginPin || native.plugin.projection !== relative(pluginProjection))
     throw new Error("Bundled extension commit does not match this runtime's trust pin.");
   const critical = new Set([
     "runtime/node/node.exe",
     "runtime/proxy/kiro-proxy.exe",
     native.passessionDaemon.executable,
     native.passessionApp.executable,
+    native.omp.networkPolicy,
     native.omp.executable,
+    native.plugin.projection,
+    relative(pluginAuthCli),
+    relative(pluginSetupDevice),
     native.plugin.extension,
     "app/lib/run.mjs",
+    "app/lib/network-bootstrap.mjs",
+    "app/lib/usage-worker.mjs",
     "app/lib/proxy.mjs",
     "app/lib/state.mjs",
   ]);
@@ -742,7 +713,7 @@ async function doctor(state, flags) {
       2,
     ),
   );
-  return child(node, [path.join(pluginRoot, "auth-cli.mjs"), "accounts"], runtimeEnv(state), {
+  return child(nodeExecutable, [pluginAuthCli, "accounts"], runtimeEnv(state), {
     relaySignals: true,
   });
 }
@@ -796,7 +767,7 @@ export function privateOmpArgs(args) {
     throw new Error(
       "omp.cmd loads only the pinned Kiro extension; --extension, -e, --hook, --trusted-extension, --plugin-dir and --config are not accepted.",
     );
-  return ["--trusted-extension", pluginExtension, "--config", ompNetworkPolicy, ...args];
+  return [...trustedOmpArgs(), ...args];
 }
 export async function main(argv = process.argv.slice(2)) {
   const { action, flags, rest } = argumentsFor(argv);
@@ -827,6 +798,8 @@ export async function main(argv = process.argv.slice(2)) {
   if (action === "start") return start(state, flags);
   if (action === "app") return launchApp(state);
   if (action === "setup") {
+    if ((await daemonStatus(state)).localDaemon !== "stopped")
+      throw new Error("Stop this private daemon before changing setup.");
     await trust(state, flags);
     const port = Number(flags.port ?? state.config.port);
     await configureDaemon(state, { passwordHash: await password(state, flags), port });
@@ -834,12 +807,11 @@ export async function main(argv = process.argv.slice(2)) {
       state.config.port = port;
       await save(state.configFile, state.config);
     }
-    await reload(state, runtimeEnv(state));
     const machineRoot = ompMachineRoot(state);
     const inside = path.relative(state.root, machineRoot);
     if (inside.startsWith("..") || path.isAbsolute(inside))
       console.log(`OMP machine-level logs/caches/run state for this data directory: ${machineRoot}`);
-    console.log("Private setup complete. Run auth.cmd login, models.cmd, then start.cmd.");
+    console.log("Private setup complete. Start Passession with start.cmd, or use /kiro-login in omp.cmd.");
     return 0;
   }
   if (action === "paseo")
@@ -849,20 +821,14 @@ export async function main(argv = process.argv.slice(2)) {
   if (action === "omp") {
     const args = privateOmpArgs(rest);
     await trust(state, flags);
-    const { targets, offlineFile } = await readPortableCatalog(state);
-    if (!targets.length)
-      throw new Error("No account model catalog. Run auth.cmd login, then models.cmd.");
-    return transport(state, (env) => {
-      const options = nativeEnv(env);
-      if (offlineFile) options.OMP_KIRO_MODEL_CATALOG_FILE = offlineFile;
-      return child(ompExecutable, args, options, { relaySignals: true });
-    });
+    return transport(state, (env) => child(ompExecutable, args, nativeEnv(env), { relaySignals: true }));
   }
+  if (["auth", "models"].includes(action) &&
+      rest.some((value) => value === "--auth-file" || value.startsWith("--auth-file=")))
+    throw new Error(
+      "Use --data-dir to choose the private authentication store; --auth-file cannot split runtime stores.",
+    );
   if (action === "auth") {
-    if (rest.some((value) => value === "--auth-file" || value.startsWith("--auth-file=")))
-      throw new Error(
-        "Use --data-dir to choose the private authentication store; --auth-file cannot split runtime stores.",
-      );
     let args = ["status", "logout", "import-cli", "profile", "profiles"].includes(rest[0])
       ? ["auth", ...rest]
       : rest;
@@ -871,67 +837,29 @@ export async function main(argv = process.argv.slice(2)) {
       console.log(authUsage);
       return 0;
     }
-    const signsIn = operation === "login" || operation === "auth import-cli";
-    const replacesLogin = signsIn || operation === "auth logout";
-    let account = values.account ?? "default";
-    let authFile;
-    let readAuthSnapshot;
-    let before;
-    if (replacesLogin) {
-      const load = (file) => import(pathToFileURL(path.join(pluginRoot, "server", file)).href);
-      const [{ kiroAccountAuthFile }, auth] = await Promise.all([load("accounts.mjs"), load("auth.mjs")]);
-      const accountFile = (name) => kiroAccountAuthFile(name, { authFile: state.authFile });
-      if (signsIn && values.account === undefined) {
-        account = await authAccount(accountFile);
-        args = [...args, "--account", account];
-      }
-      authFile = accountFile(account);
-      readAuthSnapshot = auth.readAuthSnapshot;
-      before = await readAuthSnapshot({ authFile });
+    if ((operation === "login" || operation === "auth import-cli") && values.account === undefined) {
+      const { kiroAccountAuthFile } = await import(
+        pathToFileURL(path.join(pluginRoot, "server/accounts.mjs")).href
+      );
+      const account = await authAccount((name) => kiroAccountAuthFile(name, { authFile: state.authFile }));
+      args = [...args, "--account", account];
     }
     if (operation === "auth import-cli" && values.database === undefined)
       args = [...args, "--database", path.join(homedir(), ".local/share/kiro-cli/data.sqlite3")];
-    const choosesProfile = operation === "auth profile" && values.profile !== undefined;
-    const listsProfiles = operation === "auth profiles" || operation === "auth profile";
-    const perform = async (env) => {
-      const code = await child(node, [path.join(pluginRoot, "auth-cli.mjs"), ...args], env, {
-        relaySignals: true,
-      });
-      // Upstream can save a login before profile discovery fails. Invalidate
-      // that account even on a partial sign-in, without touching other stores.
-      if (!(replacesLogin || listsProfiles)) return code;
-      try {
-        if (replacesLogin && (!code || before !== await readAuthSnapshot({ authFile }))) {
-          await invalidateAccountCatalog(state, account);
-          await reconfigureDaemon(state, env, process.stderr);
-        } else if (!code && listsProfiles) await reconfigureDaemon(state, env, process.stderr);
-        if (!code && (signsIn || choosesProfile)) {
-          const metadata = ["--account", account];
-          if (choosesProfile) metadata.push("--profile", values.profile);
-          const metadataCode = await (operation === "auth import-cli"
-            ? transport(state, (proxyEnv) => refreshModels(state, proxyEnv, metadata, process.stderr))
-            : refreshModels(state, env, metadata, process.stderr));
-          if (metadataCode)
-            console.error("Account model metadata could not be refreshed. Run models.cmd --account NAME or select a Kiro profile.");
-        }
-      } catch (error) {
-        console.error(
-          `Private daemon catalog update failed: ${error.message}. Run models.cmd after login, or stop.cmd then start.cmd.`,
-        );
-      }
-      return code;
-    };
+    const perform = (env) => child(nodeExecutable, [pluginAuthCli, ...args], env, {
+      relaySignals: true,
+    });
     return ["accounts", "auth status", "auth logout", "auth import-cli"].includes(operation)
       ? perform(runtimeEnv(state))
       : transport(state, perform);
   }
-  if (action === "models" || action === "usage")
+  if (action === "models")
     return transport(state, (env) =>
-      action === "models"
-        ? refreshModels(state, env, rest)
-        : child(node, [path.join(bundleRoot, "app/lib/action-worker.mjs"), "usage", ...rest], env, {
-            relaySignals: true,
-          }),
+      child(nodeExecutable, [pluginAuthCli, "models", ...rest], env, { relaySignals: true }),
+    );
+  if (action === "usage")
+    return transport(state, (env) =>
+      child(nodeExecutable, [path.join(bundleRoot, "app/lib/usage-worker.mjs"), ...rest], env, { relaySignals: true }),
     );
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

@@ -22,15 +22,69 @@ permissions:
   contents: read
 
 env:
-  BUNDLE_NAME: kiro-passession-omp-http-0.6.3-windows-x64
+  BUNDLE_NAME: kiro-passession-omp-http-0.7.0-windows-x64
   npm_config_audit: "false"
   npm_config_fund: "false"
 
 jobs:
+  passession:
+    if: ${{ !inputs.bundle_run_id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - id: source
+        run: |
+          sha=$(jq -er '.passessionSource.commit | select(test("^[0-9a-f]{40}$"))' build/inputs.json)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: emotionbug/Passession
+          ref: ${{ steps.source.outputs.sha }}
+          path: upstream
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          targets: wasm32-wasip1,x86_64-pc-windows-msvc
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: upstream/packages/tailnet/native/go.mod
+          cache-dependency-path: upstream/packages/tailnet/native/go.sum
+      - uses: ./upstream/.github/actions/setup-zig
+        with:
+          cache-key: portable-cross-windows-x64
+      - name: Cross-compile verified upstream components without publishing
+        working-directory: upstream
+        env:
+          PASEO_NATIVE_RELEASE: "1"
+          PASEO_RELEASE_CHANNEL: stable
+          PASEO_UPDATE_REPOSITORY: emotionbug/Passession
+          PASEO_BUILD_SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null update
+          sudo apt-get install -y clang-18 llvm-18
+          cargo xtask components plan --no-prior --targets windows-x64 --output artifacts/component-plan.json
+          cargo xtask build-web
+          export PASEO_CROSS_ROOT="$RUNNER_TEMP/passession-cross"
+          cargo xtask cross-tools windows-x64 --root "$PASEO_CROSS_ROOT"
+          cargo xtask components build --plan artifacts/component-plan.json --target windows-x64 --stage compile --handoff artifacts/handoff-windows-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: passession-component-handoff
+          if-no-files-found: error
+          retention-days: 1
+          include-hidden-files: true
+          compression-level: 0
+          path: |
+            upstream/artifacts/component-plan.json
+            upstream/artifacts/handoff-windows-x64/
+
   build:
+    needs: passession
     if: ${{ !inputs.bundle_run_id }}
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,6 +92,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26.13.1"
+      - uses: actions/download-artifact@v4
+        with:
+          name: passession-component-handoff
+          path: ${{ runner.temp }}/passession-handoff
+      - uses: dtolnay/rust-toolchain@1.93.1
+      - name: Install upstream's Windows package finalizer
+        shell: pwsh
+        run: choco install nsis --version=3.11 --no-progress -y
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -47,6 +109,8 @@ jobs:
           key: windows-portable-${{ hashFiles('build/inputs.json', 'payload/app/package-lock.json') }}
           restore-keys: windows-portable-
       - name: Assemble pinned native Passession and OMP distribution
+        env:
+          PASSESSION_BUILD_HANDOFF: ${{ runner.temp }}/passession-handoff
         shell: pwsh
         run: node build/build-bundle.mjs --output "$env:RUNNER_TEMP\$env:BUNDLE_NAME" --cache "$env:GITHUB_WORKSPACE\.work\download-cache"
       - uses: actions/upload-artifact@v4

@@ -4,41 +4,43 @@ Windows x64용 오프라인 설치 패키지입니다. **Passession 네이티브
 
 0.6.0은 과거 JavaScript Paseo 서버·웹 UI를 공식 Passession Rust 앱·데몬으로 교체하고 OMP 제공자에 HTTP 플러그인을 연결합니다. OMP를 제외했던 0.5.0과 다른 실행 구조입니다. Kiro CLI·WezTerm·Electron·별도 브라우저 엔진은 필요하지 않습니다.
 
-> 설치·기동에는 외부 다운로드가 없습니다. 로그인·목록·사용량·검색·추론에는 승인된 HTTPS 연결이 필요합니다. 완전 망 분리에서는 Kiro 클라우드를 사용할 수 없습니다. 실행 시 최신판을 내려받는 방식이 아니라, 확인한 최신 안정판을 해시로 고정합니다.
+> 설치·기동에는 외부 다운로드가 없습니다. 로그인·목록 갱신·사용량·검색·추론에는 승인된 HTTPS 연결이 필요합니다. 완전 망 분리에서는 Kiro 클라우드를 사용할 수 없습니다. 실행 시 구성요소를 내려받거나 업데이트하지 않습니다.
 
-## 0.6.3 구성
+## 0.7.0 패키지 구성
 
 | 구성요소 | 버전·출처 |
 |---|---|
-| Passession 네이티브 앱·데몬 | [0.13.56](https://github.com/emotionbug/Passession/releases/tag/v0.13.56), `7281ec8b38e9e310c0206f344d48003ecb1a4e86` |
-| OMP standalone | [19.4.1](https://github.com/can1357/oh-my-pi/releases/tag/v19.4.1) |
-| `omp-kiro` HTTP 플러그인 | 0.8.1, [`87da56a5`](https://github.com/emotionbug/omp-kiro/commit/87da56a5d308799fba434c558ff08eef718778f7) |
+| Passession 네이티브 앱·데몬 | [`build/inputs.json`](build/inputs.json)의 동일 upstream 커밋에서 빌드 |
+| OMP standalone | [19.4.2](https://github.com/can1357/oh-my-pi/releases/tag/v19.4.2) |
+| `omp-kiro` HTTP 확장 | 0.9.0, 고정 소스 커밋은 [`build/inputs.json`](build/inputs.json) |
 | Node.js LTS | 26.13.1 |
 | Python 표준 라이브러리 | 3.15.2 |
 | ripgrep / jq | 15.2.0 / 1.8.2 |
 | 전체 Git for Windows·Git Bash | 2.56.1.windows.1 |
 | 프록시 | 저장소 C++ 소스로 빌드하는 WinHTTP·SSPI helper |
 
-입력 URL·SHA-256은 `build/inputs.json`, npm 의존성은 `payload/app/package-lock.json`, 출력 파일별 해시는 ZIP의 `bundle-manifest.json`에 있습니다. 공식 Passession app·daemon component ZIP의 파일별 해시·ABI·소스 식별자를 검증하여 필요한 실행 파일·런타임·리소스·고지를 포함합니다. 설치기를 실행하거나 별도 7-Zip을 사용하지 않습니다. 실행 중 버전이 바뀌지 않도록 in-app update와 내장 Tailscale 구성요소는 포함하지 않습니다.
+입력 URL·소스 커밋·SHA-256은 `build/inputs.json`, npm 의존성은 `payload/app/package-lock.json`, 빌드된 구성요소의 출처와 파일별 해시는 ZIP의 `bundle-manifest.json`에 있습니다. Passession 앱·데몬은 같은 고정 소스의 upstream Windows 구성요소이며 파일별 해시·ABI·소스 식별자를 검증합니다. 예전 0.13.56 릴리스 바이너리는 이 구성에 필요한 수동 카탈로그 및 로그인 설정 경로를 지원하지 않아 사용하지 않습니다. 설치기를 실행하거나 별도 7-Zip을 사용하지 않습니다. in-app update와 내장 Tailscale 구성요소는 포함하지 않습니다.
 
 `app/omp-network-policy.json`은 같은 OMP 버전의 정적 카탈로그와 동적 제공자 레지스트리에서 생성합니다. Kiro 외 기본 제공자의 자동 모델 탐색과 OMP 시작 시 업데이트 확인·자동 업데이트·marketplace 갱신을 끕니다. 불필요한 외부 조회를 숨기거나 프록시 허용목록을 넓히는 대신 조회 원인을 비활성화합니다. 사용자가 실행하는 Git·MCP·네트워크 도구를 막는 방화벽은 아닙니다.
 
 ## 실행
 
-1. 빌드된 `kiro-passession-omp-http-0.6.3-windows-x64.zip`을 **새 폴더**에 풉니다. GitHub Source code ZIP은 실행 패키지가 아닙니다.
+1. 빌드된 `kiro-passession-omp-http-0.7.0-windows-x64.zip`을 **새 폴더**에 풉니다. GitHub Source code ZIP은 실행 패키지가 아닙니다.
 2. `setup.cmd`에서 비샌드박스 플러그인 실행을 검토·승인하고 개인 데몬 비밀번호를 정합니다.
 3. 필요한 경우 `network.cmd --mode system --ca C:\ApprovedConfig\company-root.pem` 등으로 승인된 네트워크를 설정합니다.
-4. 기존 인증은 `auth.cmd accounts`로 확인합니다. 새 기업 계정은 `auth.cmd login --account work --provider identity-center --start-url https://YOUR-ORGANIZATION.awsapps.com/start --region YOUR-SSO-REGION`으로 추가하고 `models.cmd`로 모델 목록을 갱신합니다.
-5. `start.cmd`로 전용 데몬과 Passession 앱을 실행합니다. 앱에서 **Kiro HTTP** 제공자와 실제 계정 모델을 선택합니다.
+4. `start.cmd`로 전용 데몬과 Passession 앱을 실행합니다. 실행기 창을 열어 두고, 이 전용 데몬에 연결된 앱의 설정에서 **Kiro HTTP** 제공자의 로그인 설정을 시작합니다. 아직 모델이나 세션이 없어도 로그인할 수 있습니다.
+5. 로그인 후 **Kiro HTTP**의 모델 목록을 갱신하고 실제 계정 모델을 선택합니다. 기존 로그인은 `auth.cmd accounts`로 확인할 수 있습니다.
 6. 데몬 종료는 `stop.cmd`입니다. 데스크톱 창은 별도로 닫습니다. 다른 Passession/Paseo/OMP 프로세스를 일괄 종료하지 않습니다.
 
 네이티브 앱 없이 사용할 때는 `start.cmd --no-app`과 `paseo.cmd`, OMP 터미널을 직접 사용할 때는 `omp.cmd`입니다. 하나의 기업 계정·프로필에 고정하려면 `auth.cmd accounts`가 표시한 `kiro-<계정>-<프로필 ID>/<실제 모델 ID>`를 선택하세요. `kiro-http/<실제 모델 ID>`는 로그인한 경로들을 함께 쓰는 모델입니다. 사용 가능한 경로가 기본 계정의 프로필 하나뿐이면 `kiro-http`만 표시됩니다. `usage.cmd --account work`는 해당 계정의 할당량을 조회합니다.
+
+`omp.cmd`의 `/kiro-login`은 OMP의 자체 입력창에서 로그인하고 `/kiro-models`는 라이브 목록을 갱신합니다. `auth.cmd login`은 CLI 복구 경로입니다. `models.cmd --account work [--profile ARN]`은 그 계정의 모델을 실제로 조회하여 확장 캐시에 반영합니다. Passession 설정을 다시 쓰거나 데몬을 재시작하지 않습니다. 열린 Passession에서 갱신할 때는 제공자의 모델 갱신 동작을 사용하세요.
 
 전용 데몬은 기본 `127.0.0.1:16767`만 사용합니다. 웹 UI 주소가 아니며 공개 인터페이스로 노출하지 않습니다. 모든 명령에 동일한 `--data-dir 절대경로`를 지정하여 기본 `%LOCALAPPDATA%\KiroInternal` 대신 별도 사용자 데이터를 사용할 수 있습니다. 원래 HOME/USERPROFILE·Git/SSH 설정은 유지하고 시스템 PATH·프록시·인증서 저장소는 변경하지 않습니다.
 
 **상세 실행·인증·Identity Center 프로필·프록시·모드·유틸리티 설명은 [동봉 사용자 안내](payload/README.ko.md)**에 있습니다. 개인정보 취급 범위는 [PRIVACY.md](PRIVACY.md)를 참조하세요.
 
-`omp-kiro`는 별도 릴리스·태그가 없어 `main`의 0.8.1 소스를 커밋 해시로 고정했습니다. **계정 이름**(`default`, `work` 등)은 로컬 로그인 저장소를, **AWS 프로필**은 그 로그인으로 이용할 서비스 컨텍스트를 지정합니다. `auth.cmd profiles --account work --usage`로 조회하고 `auth.cmd profile --account work --profile "ARN 또는 고유 이름"`으로 선택합니다. `auth.cmd logout --account work`는 그 계정만 로그아웃합니다.
+**계정 이름**(`default`, `work` 등)은 로컬 로그인 저장소를, **AWS 프로필**은 그 로그인으로 이용할 서비스 컨텍스트를 지정합니다. `auth.cmd profiles --account work --usage`로 조회하고 `auth.cmd profile --account work --profile "ARN 또는 고유 이름"`으로 선택합니다. `auth.cmd logout --account work`는 그 계정만 로그아웃합니다.
 
 ### 프록시와 재시도
 
@@ -57,19 +59,19 @@ Python(`python`·`python3`)·rg·jq·전체 Git Bash를 런처의 자식 PATH에
 
 다른 드라이브의 `--data-dir`를 사용하면 OMP의 부가 캐시·로그·worktree는 홈의 별도 `.kiro-internal-omp\<경로 해시>`에 저장합니다. 기존 `~\.omp`는 사용하지 않습니다. 네이티브 GUI는 Windows 세션당 한 인스턴스이며 **시작 시 HKCU 알림 등록을 자신의 EXE로 갱신**하여 설치된 Paseo Sessions의 알림 활성화 대상에 영향을 줄 수 있습니다. 레지스트리 변경이 허용되지 않으면 `--no-app`과 CLI를 사용하세요.
 
-기존 0.6.x 폴더에서 `stop.cmd`를 실행하고 앱과 OMP 터미널을 닫으세요. 새 폴더에서 `setup.cmd` → `models.cmd` → `start.cmd` 순서로 실행합니다. 같은 사용자 데이터 경로를 쓰면 기존 로그인은 `default`로 남고 설정·대화는 삭제하지 않습니다. 플러그인 커밋이 달라져 코드 신뢰 승인은 다시 필요합니다. [0.6.3 변경사항](releases/0.6.3/RELEASE.md)을 참조하세요.
+기존 0.6.x 폴더에서 `stop.cmd`를 실행하고 앱과 OMP 터미널을 닫으세요. 새 폴더에서 `setup.cmd` → `start.cmd` 순서로 실행합니다. 같은 데이터 경로를 쓰면 기존 계정과 대화는 남습니다. 이전 래퍼가 작성한 모델 목록은 사용하지 않습니다. 모델이 필요하면 **Kiro HTTP**에서 새로 고치세요. 확장 커밋이 바뀌면 코드 신뢰 승인이 다시 필요합니다.
 
 ## 빌드와 검증
 
-인터넷이 허용된 Windows x64 MSVC Developer Command 환경에서 실행합니다. Ubuntu 사전 빌드나 `--paseo-fork` 입력은 더 이상 사용하지 않습니다.
+표준 빌드는 Windows x64 MSVC Developer Command 환경과 고정된 Passession 빌드 인계를 사용합니다. upstream xtask로 Linux에서 웹 구성요소 및 Windows 교차 컴파일 인계를 만들고 Windows에서 네이티브 최종화 후 조립합니다. 정확한 도구와 단계는 [Windows 워크플로](.github/workflows/portable-windows.yml)에 있습니다. Windows에서 직접 조립할 때 `PASSESSION_BUILD_HANDOFF`는 `component-plan.json`과 `handoff-windows-x64`가 들어 있는 절대 경로여야 합니다. 이미 검증된 동일 소스의 구성요소를 다시 사용하려면 `--component-inputs <절대 JSON 경로>`에 `passessionDaemon`과 `passessionApp` 핀을 제공하고 `--cache`에 해당 ZIP을 `<이름>-<SHA-256>.zip`으로 둡니다. 빌드에는 네트워크와 빌드 도구가 필요하지만 사용자 PC의 실행에는 필요하지 않습니다.
 
 ```powershell
-node build/build-bundle.mjs --output C:\Build\kiro-passession-omp-http-0.6.3-windows-x64 --cache C:\Build\download-cache
-node test/windows-utilities.mjs C:\Build\kiro-passession-omp-http-0.6.3-windows-x64 C:\Build\qualification
-node test/windows-smoke.mjs C:\Build\kiro-passession-omp-http-0.6.3-windows-x64 C:\Build\qualification
+node build/build-bundle.mjs --output C:\Build\kiro-passession-omp-http-0.7.0-windows-x64 --cache C:\Build\download-cache
+node test/windows-utilities.mjs C:\Build\kiro-passession-omp-http-0.7.0-windows-x64 C:\Build\qualification
+node test/windows-smoke.mjs C:\Build\kiro-passession-omp-http-0.7.0-windows-x64 C:\Build\qualification
 ```
 
-[Windows 워크플로](.github/workflows/portable-windows.yml)는 조립과 해당 ZIP의 검증을 분리합니다. 네이티브 `paseo` CLI에서 실제 OMP를 실행하여 모델 고정·파일 내용·HTTP 오류/스트림 단절 복구·도구 비반복·Kiro 검색·정밀 사용량·데몬 재시작 후 같은 대화 재개·전용 종료·패키지 무변경을 검사합니다. 별도 유틸리티 검사는 재배치된 한글 경로에서 Python SQLite → rg → jq 결과와 전체 Git Bash를 확인합니다.
+[Windows 워크플로](.github/workflows/portable-windows.yml)는 조립과 해당 ZIP의 검증을 분리합니다. 테스트용 HTTPS 서버와 실제 Passession·OMP를 사용하여 로그인 전 설정 열기, 자동 외부 모델 조회 방지, 명시적 모델 갱신, OMP 명령 등록, 모델 고정·파일 쓰기·검색·정밀 사용량·HTTP 오류 복구·대화 재개·전용 종료를 확인합니다. 별도 유틸리티 검사는 재배치된 한글 경로의 Python SQLite → rg → jq 결과와 전체 Git Bash를 확인합니다.
 
 [릴리스 승격](.github/workflows/publish-qualified-release.yml)은 성공한 main 검증 실행의 기존 ZIP만 사용합니다. 해시·모든 내부 파일·고정 입력·native OMP qualification 결과를 확인하고 검증 소스 커밋에 태그를 묶습니다. 이 로컬 변경만으로 CI 실행이나 공개 Release를 완료했다고 간주하지 않습니다.
 

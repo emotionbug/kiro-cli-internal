@@ -11,13 +11,14 @@ const {
   configureDaemon,
   initialize,
   json,
-  modelRows,
+  nodeExecutable,
   ompEnvironment,
   ompExecutable,
   ompNetworkPolicy,
   profileId,
   pluginExtension,
-  pluginRoot,
+  pluginAuthCli,
+  pluginSetupDevice,
   runtimeEnv,
   save,
 } = await import(
@@ -25,52 +26,29 @@ const {
     ? pathToFileURL(path.join(suppliedBundle, "app/lib/state.mjs")).href
     : "../payload/app/lib/state.mjs"
 );
-import {
+const {
   argumentsFor,
   authOperation,
   desktopSettings,
   hasLiveOwner,
   listenMatches,
+  main,
   nativeEnv,
   privateOmpArgs,
   privatePaseoArgs,
   tasklistPids,
   validatePassword,
-} from "../payload/app/lib/run.mjs";
+} = await import(
+  suppliedBundle
+    ? pathToFileURL(path.join(suppliedBundle, "app/lib/run.mjs")).href
+    : "../payload/app/lib/run.mjs"
+);
 
 async function temporary(t) {
   const root = await mkdtemp(path.join(tmpdir(), "kiro-runtime-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }
-const fixtureAuth = {
-  kind: "social",
-  provider: "google",
-  access_token: "runtime-fixture-access",
-  refresh_token: "runtime-fixture-refresh",
-  expires_at: "2099-01-01T00:00:00.000Z",
-  profile_arn: "arn:aws:codewhisperer:us-east-1:000000000000:profile/runtime",
-};
-const bundled = { skip: suppliedBundle ? false : "Requires extracted KIRO_TEST_BUNDLE_ROOT" };
-async function catalog(state, models, auth = fixtureAuth) {
-  const { saveKiroAuth } = await import(
-    pathToFileURL(path.join(pluginRoot, "server/auth.mjs")).href
-  );
-  const { kiroCatalogAccountId } = await import(
-    pathToFileURL(path.join(pluginRoot, "server/model-catalog.mjs")).href
-  );
-  await saveKiroAuth(auth, { authFile: state.authFile });
-  await save(path.join(state.root, "models.json"), {
-    version: 1,
-    fetchedAt: new Date().toISOString(),
-    accountId: kiroCatalogAccountId(auth),
-    models,
-  });
-}
-const fixtureModels = [
-  { id: "fixture-model", name: "Fixture model" },
-  { id: "auto", name: "Account auto" },
-];
 const fixtureState = () => {
   const root = path.join(tmpdir(), "private");
   return {
@@ -132,7 +110,7 @@ test("root, ancestor and state-subdirectory links cannot redirect private state"
   await assert.rejects(initialize(link), /symbolic link|junction/);
   await assert.rejects(initialize(path.join(link, "child")), /symbolic link|junction/);
   const state = await initialize(path.join(parent, "owned"));
-  for (const name of ["passession", "omp", "accounts", "catalogs"]) {
+  for (const name of ["passession", "omp", "accounts"]) {
     await rm(path.join(state.root, name), { recursive: true });
     await symlink(
       target,
@@ -230,7 +208,7 @@ test("mixed-case inherited environment cannot escape the private runtime or sele
   );
   assert.equal(env.PASEO_HOME, state.home);
   assert.equal(env.OMP_KIRO_AUTH_FILE, state.authFile);
-  assert.equal(env.OMP_KIRO_MODEL_CATALOG_FILE, undefined, "Only a validated lone default route receives an offline catalog");
+  assert.equal(env.OMP_KIRO_MODEL_CATALOG_FILE, undefined);
   assert.equal(env.omp_kiro_model_catalog_file, undefined);
   assert.equal(env.NODE_OPTIONS, "--max-old-space-size=192");
   assert.equal(env.NODE_EXTRA_CA_CERTS, "enterprise.pem");
@@ -253,6 +231,7 @@ test("mixed-case inherited environment cannot escape the private runtime or sele
   ])
     assert.equal(env[key], undefined);
   assert.equal(env.OMP_KIRO_TRANSPORT, "http");
+  assert.equal(env.OMP_KIRO_DISCOVERY, "manual");
   assert.equal(env.BuN_Options, undefined);
   assert.equal(env.bun_be_bun, undefined);
 });
@@ -260,13 +239,10 @@ test("mixed-case inherited environment cannot escape the private runtime or sele
 test("OMP state never uses the caller's ~/.omp for descendant, sibling or cross-drive data", () => {
   const home = path.join(tmpdir(), "profile");
   const inside = { ...fixtureState(), ompDir: path.join(home, "AppData", "Local", "KiroInternal", "omp") };
-  assert.deepEqual(ompEnvironment(inside, home), {
-    PI_CONFIG_DIR: path.join("AppData", "Local", "KiroInternal", "omp"),
-    PI_CODING_AGENT_DIR: path.join(inside.ompDir, "agent"),
-    PI_AI_CODEX_CLIENT_VERSION: "0.172.0",
-    OMP_KIRO_TRANSPORT: "http",
-    OMP_KIRO_AUTH_FILE: inside.authFile,
-  });
+  const insideEnv = ompEnvironment(inside, home);
+  assert.equal(insideEnv.PI_CONFIG_DIR, path.join("AppData", "Local", "KiroInternal", "omp"));
+  assert.equal(insideEnv.PI_CODING_AGENT_DIR, path.join(inside.ompDir, "agent"));
+  assert.equal(insideEnv.OMP_KIRO_AUTH_FILE, inside.authFile);
   // Same drive outside the profile: OMP's path.join(home, PI_CONFIG_DIR) reaches the data dir.
   const sibling = { ...fixtureState(), ompDir: path.join(tmpdir(), "elsewhere", "omp") };
   const siblingEnv = ompEnvironment(sibling, home);
@@ -320,88 +296,26 @@ test("native processes never receive the Node-only network bootstrap", () => {
   });
 });
 
-const noThinking = () => undefined;
-test("account catalog models become exact kiro-http OMP selectors and never invent an auto model", () => {
-  assert.throws(() => modelRows([], noThinking), /No account model metadata/);
-  assert.throws(() => modelRows([{ id: "same" }, { id: "same" }], noThinking), /duplicate/);
-  assert.deepEqual(modelRows(fixtureModels, noThinking), [
-    { id: "kiro-http/fixture-model", label: "Fixture model" },
-    { id: "kiro-http/auto", label: "Account auto", isDefault: true },
-  ]);
-  assert.deepEqual(modelRows([{ id: "fixture-model" }], noThinking), [
-    { id: "kiro-http/fixture-model", label: "fixture-model" },
-  ]);
-  assert.deepEqual(modelRows([{ id: "-native,raw id" }], noThinking), [
-    { id: "kiro-http/-native,raw id", label: "-native,raw id" },
-  ]);
-});
-
-test("advertised Kiro reasoning becomes Passession thinking options with only offered defaults kept", () => {
-  // Stands in for omp-kiro's kiroThinkingConfig; the bundled test uses the real one.
-  const config = (schema) => schema && { ...schema };
-  const catalog = [
-    { id: "optional", name: "Optional", additionalModelRequestFieldsSchema: { efforts: ["low", "xhigh"], requiresEffort: false, defaultLevel: "low" } },
-    { id: "mandatory", name: "Mandatory", additionalModelRequestFieldsSchema: { efforts: ["low", "high"], requiresEffort: true } },
-    { id: "plain", name: "Plain" },
-  ];
-  const options = (ids, selected) =>
-    ids.map((id) => ({
-      id,
-      label: { auto: "Auto", off: "Off", low: "Low", high: "High", xhigh: "XHigh" }[id],
-      ...(id === selected ? { isDefault: true } : {}),
-    }));
-  const first = modelRows(catalog, config);
-  assert.deepEqual(first, [
-    { id: "kiro-http/optional", label: "Optional", thinkingOptions: options(["auto", "off", "low", "xhigh"], "low"), defaultThinkingOptionId: "low" },
-    { id: "kiro-http/mandatory", label: "Mandatory", thinkingOptions: options(["auto", "low", "high"], "auto"), defaultThinkingOptionId: "auto" },
-    { id: "kiro-http/plain", label: "Plain" },
-  ]);
-  const chosen = [
-    { ...first[0], defaultThinkingOptionId: "xhigh" },
-    { ...first[1], defaultThinkingOptionId: "off" },
-    { ...first[2], thinkingOptions: options(["auto", "high"], "high"), defaultThinkingOptionId: "high" },
-  ];
-  const second = modelRows(catalog, config, chosen);
-  assert.equal(second[0].defaultThinkingOptionId, "xhigh");
-  assert.deepEqual(second[0].thinkingOptions, options(["auto", "off", "low", "xhigh"], "xhigh"));
-  assert.equal(second[1].defaultThinkingOptionId, "auto", "An unoffered previous choice is not kept");
-  assert.deepEqual(second[2], { id: "kiro-http/plain", label: "Plain" }, "Stale options are cleared");
-  const withdrawn = modelRows(
-    catalog.map(({ additionalModelRequestFieldsSchema: _schema, ...model }) => model),
-    config,
-    second,
-  );
-  for (const row of withdrawn) {
-    assert.equal(row.thinkingOptions, undefined);
-    assert.equal(row.defaultThinkingOptionId, undefined);
-  }
-});
-
-test("missing credentials never enable a catalog or another provider", async (t) => {
+test("signed-out setup keeps Kiro HTTP available without a model and ignores legacy catalogs", async (t) => {
   const state = await initialize(path.join(await temporary(t), "state"));
-  await save(path.join(state.root, "models.json"), { version: 1, models: fixtureModels });
-  let config = await configureDaemon(state);
-  const profile = kiroProfile(config);
-  for (const [id, provider] of Object.entries(config.agents.providers))
-    assert.equal(provider.enabled, false, id);
-  assert.deepEqual(Object.keys(config.agents.providers).sort(), [
-    "antigravity",
-    "claude",
-    "codex",
-    "copilot",
-    "hoplite",
-    "kiro-http",
-    "muse",
-    "omp",
-    "opencode",
-    "pi",
-  ]);
-  assert.equal(profile.cliDefault, false);
-  assert.equal(profile.model, undefined);
-  assert.equal(profile.modeId, "full");
   await writeFile(path.join(state.root, "models.json"), "{malformed");
-  config = await configureDaemon(state);
-  assert.equal(config.agents.providers[profileId].enabled, false);
+  await writeFile(path.join(state.root, "passession-profile.json"), "{malformed");
+  await save(path.join(state.home, "config.json"), {
+    daemon: { agentProfiles: [{ id: profileId, provider: profileId, cliDefault: false }] },
+    agents: { providers: { [profileId]: { enabled: false, models: [] } } },
+  });
+  const config = await configureDaemon(state);
+  assert.equal(kiroProfile(config).cliDefault, true);
+  assert.equal(kiroProfile(config).model, undefined);
+  assert.equal(kiroProfile(config).modeId, "full");
+  assert.deepEqual(Object.keys(config.agents.providers).sort(), [
+    "antigravity", "claude", "codex", "copilot", "hoplite", "kiro-http", "muse", "omp", "opencode", "pi",
+  ]);
+  const enabled = Object.entries(config.agents.providers).filter(([, provider]) => provider.enabled);
+  assert.deepEqual(enabled.map(([id]) => id), [profileId]);
+  assert.equal(enabled[0][1].models, undefined);
+  assert.equal(enabled[0][1].options.catalogDiscovery, "manual");
+  assert.equal(await readFile(path.join(state.root, "models.json"), "utf8"), "{malformed");
 });
 
 test("daemon configuration is loopback-only, relay-free and launches only the trusted extension", async (t) => {
@@ -427,10 +341,24 @@ test("daemon configuration is loopback-only, relay-free and launches only the tr
   assert.equal(provider.env.PI_CONFIG_DIR, ompEnvironment(state).PI_CONFIG_DIR);
   assert.equal(provider.env.OMP_KIRO_AUTH_FILE, state.authFile);
   assert.equal(provider.env.OMP_KIRO_TRANSPORT, "http");
+  assert.equal(provider.env.OMP_KIRO_DISCOVERY, "manual");
+  assert.equal(provider.options.catalogDiscovery, "manual");
+  const extensionCli = [
+    nodeExecutable, "--use-system-ca",
+    `--import=${pathToFileURL(path.join(bundleRoot, "app/lib/network-bootstrap.mjs")).href}`,
+    "--max-old-space-size=256",
+  ];
+  const refresh = [...extensionCli, pluginAuthCli, "models", "--omp-json"];
+  const setup = [...extensionCli, pluginSetupDevice];
+  assert.deepEqual(provider.options.catalogRefreshCommand, refresh);
+  assert.deepEqual(provider.options.setupCommand, setup);
   assert.equal(provider.options.rpcTimeoutMs, 120000);
   // A later write keeps the stored hash and an explicit user timeout.
   provider.options.rpcTimeoutMs = 90000;
-  provider.env.CUSTOM = "kept";
+  provider.options.catalogDiscovery = "automatic";
+  provider.options.catalogRefreshCommand = "untrusted";
+  provider.options.setupCommand = ["untrusted"];
+  provider.env.CUSTOM = "not used";
   provider.env.OMP_KIRO_TRANSPORT = "acp";
   provider.env.HTTPS_PROXY = "http://stale";
   provider.env.KIRO_API_KEY = "ksk_foreign";
@@ -442,7 +370,10 @@ test("daemon configuration is loopback-only, relay-free and launches only the tr
   assert.equal(next.daemon.auth.password, "$2b$12$" + "a".repeat(53));
   assert.equal(next.daemon.web.enabled, false);
   assert.equal(next.agents.providers[profileId].options.rpcTimeoutMs, 90000);
-  assert.equal(next.agents.providers[profileId].env.CUSTOM, "kept");
+  assert.equal(next.agents.providers[profileId].options.catalogDiscovery, "manual");
+  assert.deepEqual(next.agents.providers[profileId].options.catalogRefreshCommand, refresh);
+  assert.deepEqual(next.agents.providers[profileId].options.setupCommand, setup);
+  assert.equal(next.agents.providers[profileId].env.CUSTOM, undefined);
   assert.equal(next.agents.providers[profileId].env.OMP_KIRO_TRANSPORT, "http");
   assert.equal(next.agents.providers[profileId].env.HTTPS_PROXY, undefined);
   assert.equal(next.agents.providers[profileId].env.KIRO_API_KEY, undefined);
@@ -450,137 +381,56 @@ test("daemon configuration is loopback-only, relay-free and launches only the tr
   assert.equal(next.agents.providers[profileId].env.PI_CONFIG_FILES, undefined);
 });
 
-test("Passession restores authenticated activation and preserves explicit user choices", bundled, async (t) => {
+test("upgrading removes the static model union, stale gates and offline catalog overrides", async (t) => {
   const state = await initialize(path.join(await temporary(t), "state"));
-  let config = await configureDaemon(state);
-  assert.equal(config.agents.providers[profileId].enabled, false);
-  assert.equal(kiroProfile(config).cliDefault, false);
-  assert.equal(kiroProfile(config).model, undefined);
-  await catalog(state, fixtureModels);
-  config = await configureDaemon(state);
-  assert.equal(config.agents.providers[profileId].enabled, true);
-  const { kiroThinkingConfig } = await import(
-    pathToFileURL(path.join(pluginRoot, "server/effort.mjs")).href
-  );
-  assert.deepEqual(
-    config.agents.providers[profileId].models,
-    modelRows(fixtureModels, kiroThinkingConfig),
-  );
-  assert.equal(kiroProfile(config).model, "kiro-http/auto");
-  assert.equal(kiroProfile(config).cliDefault, true);
-  config.agents.providers[profileId].enabled = false;
+  const config = await configureDaemon(state);
+  const provider = config.agents.providers[profileId];
+  provider.models = [
+    { id: "kiro-http/auto", isDefault: true },
+    { id: "kiro-work-fixture/stale" },
+  ];
+  provider.env.OMP_KIRO_MODEL_CATALOG_FILE = path.join(state.root, "models.json");
+  delete provider.options.catalogDiscovery;
+  delete provider.options.catalogRefreshCommand;
   config.agents.providers.codex = { enabled: true, env: { CUSTOM: "removed" } };
   config.agents.providers.custom = { extends: "acp", label: "Other", command: ["other"] };
-  config.daemon.agentProfiles[0].modeId = "write";
+  const profile = kiroProfile(config);
+  profile.model = "kiro-http/auto";
+  profile.modeId = "write";
   config.pluginsEnabled = false;
   await save(path.join(state.home, "config.json"), config);
-  await configureDaemon(state);
-  await rm(path.join(state.root, "models.json"));
-  await configureDaemon(state);
-  await catalog(state, fixtureModels);
-  config = await configureDaemon(state);
-  assert.equal(config.agents.providers[profileId].enabled, false);
-  assert.deepEqual(config.agents.providers.codex, { enabled: false });
-  assert.equal(config.agents.providers.custom, undefined);
-  assert.equal(config.daemon.agentProfiles[0].modeId, "write");
-  assert.equal(config.pluginsEnabled, false);
+  const upgraded = await configureDaemon(state);
+  assert.equal(upgraded.agents.providers[profileId].enabled, true);
+  assert.equal(upgraded.agents.providers[profileId].models, undefined);
+  assert.equal(upgraded.agents.providers[profileId].env.OMP_KIRO_MODEL_CATALOG_FILE, undefined);
+  assert.deepEqual(upgraded.agents.providers.codex, { enabled: false });
+  assert.equal(upgraded.agents.providers.custom, undefined);
+  assert.equal(kiroProfile(upgraded).cliDefault, true);
+  assert.equal(kiroProfile(upgraded).model, undefined);
+  assert.equal(kiroProfile(upgraded).modeId, "write");
+  assert.equal(upgraded.pluginsEnabled, false);
 });
 
-test("an empty refreshed catalog removes stale profile model and has no default fallback", bundled, async (t) => {
+test("a Kiro profile's selected model persists without becoming a catalog row", async (t) => {
   const state = await initialize(path.join(await temporary(t), "state"));
-  await catalog(state, fixtureModels);
-  await configureDaemon(state);
-  await catalog(state, []);
   const config = await configureDaemon(state);
-  const profile = kiroProfile(config);
-  assert.equal(profile.model, undefined);
-  assert.equal(profile.cliDefault, false);
-  assert.equal(config.agents.providers[profileId].enabled, false);
-  assert.deepEqual(config.agents.providers[profileId].models, []);
+  config.agents.providers[profileId].enabled = false;
+  kiroProfile(config).model = "kiro-work-fixture/chosen";
+  kiroProfile(config).modeId = "plan";
+  kiroProfile(config).cliDefault = false;
+  await save(path.join(state.home, "config.json"), config);
+  const next = await configureDaemon(state);
+  assert.equal(kiroProfile(next).model, "kiro-work-fixture/chosen");
+  assert.equal(kiroProfile(next).modeId, "full");
+  assert.equal(kiroProfile(next).cliDefault, false);
+  assert.equal(next.agents.providers[profileId].enabled, false, "An explicit disable is not an empty-catalog gate");
+  assert.equal(next.agents.providers[profileId].models, undefined);
 });
 
-test("bundled reasoning schemas reach Passession and keep only offered user thinking defaults", bundled, async (t) => {
-  const state = await initialize(path.join(await temporary(t), "state"));
-  const optional = {
-    properties: {
-      output_config: { properties: { effort: { enum: ["low", "medium", "high"], default: "medium" } } },
-      thinking: { properties: { type: { enum: ["adaptive", "disabled"] } } },
-    },
-  };
-  const mandatory = { properties: { reasoning: { properties: { effort: { enum: ["low", "high"] } } } } };
-  const reasoningModels = [
-    { id: "optional", name: "Optional", additionalModelRequestFieldsSchema: optional },
-    { id: "mandatory", name: "Mandatory", additionalModelRequestFieldsSchema: mandatory },
-    ...fixtureModels,
-  ];
-  const rows = (config) =>
-    Object.fromEntries(config.agents.providers[profileId].models.map((row) => [row.id, row]));
-  const offered = (row) => row.thinkingOptions?.map((option) => option.id);
-  await catalog(state, reasoningModels);
-  let config = await configureDaemon(state);
-  let models = rows(config);
-  assert.deepEqual(offered(models["kiro-http/optional"]), ["auto", "off", "low", "medium", "high"]);
-  assert.equal(models["kiro-http/optional"].defaultThinkingOptionId, "medium");
-  assert.deepEqual(offered(models["kiro-http/mandatory"]), ["auto", "low", "high"]);
-  assert.equal(models["kiro-http/mandatory"].defaultThinkingOptionId, "auto");
-  assert.equal(models["kiro-http/fixture-model"].thinkingOptions, undefined);
-  models["kiro-http/optional"].defaultThinkingOptionId = "high";
-  models["kiro-http/mandatory"].defaultThinkingOptionId = "off";
-  await save(path.join(state.home, "config.json"), config);
-  config = await configureDaemon(state);
-  models = rows(config);
-  assert.equal(models["kiro-http/optional"].defaultThinkingOptionId, "high");
-  assert.deepEqual(
-    models["kiro-http/optional"].thinkingOptions.filter((option) => option.isDefault),
-    [{ id: "high", label: "High", isDefault: true }],
-  );
-  assert.equal(models["kiro-http/mandatory"].defaultThinkingOptionId, "auto");
-  await catalog(state, [{ id: "optional", name: "Optional" }, ...fixtureModels]);
-  models = rows(await configureDaemon(state));
-  assert.equal(models["kiro-http/optional"].thinkingOptions, undefined);
-  assert.equal(models["kiro-http/optional"].defaultThinkingOptionId, undefined);
-});
-
-test("changed account and malformed snapshots fail closed without rotating credentials", bundled, async (t) => {
-  const state = await initialize(path.join(await temporary(t), "state"));
-  await catalog(state, fixtureModels);
-  const initial = await configureDaemon(state);
-  assert.equal(initial.agents.providers[profileId].enabled, true);
-  const { saveKiroAuth, readKiroAuth } = await import(
-    pathToFileURL(path.join(pluginRoot, "server/auth.mjs")).href
-  );
-  const otherAccount = { ...fixtureAuth, profile_arn: `${fixtureAuth.profile_arn}-other` };
-  await saveKiroAuth(otherAccount, { authFile: state.authFile });
-  let config = await configureDaemon(state);
-  assert.equal(config.agents.providers[profileId].enabled, false);
-  assert.equal(config.daemon.agentProfiles[0].cliDefault, false);
-  assert.equal(config.daemon.agentProfiles[0].model, undefined);
-  assert.deepEqual(await readKiroAuth({ authFile: state.authFile }), otherAccount);
-  await catalog(state, fixtureModels);
-  await writeFile(path.join(state.root, "models.json"), "{malformed");
-  config = await configureDaemon(state);
-  assert.equal(config.agents.providers[profileId].enabled, false);
-  assert.deepEqual(await readKiroAuth({ authFile: state.authFile }), fixtureAuth);
-});
-
-test("selected model persists and unsupported OMP modes fall back to Full access", bundled, async (t) => {
-  const state = await initialize(path.join(await temporary(t), "state"));
-  await catalog(state, fixtureModels);
-  let config = await configureDaemon(state);
-  config.daemon.agentProfiles[0].model = "kiro-http/fixture-model";
-  config.daemon.agentProfiles[0].modeId = "ask";
-  await save(path.join(state.home, "config.json"), config);
-  config = await configureDaemon(state);
-  assert.equal(config.daemon.agentProfiles[0].model, "kiro-http/fixture-model");
-  assert.equal(config.daemon.agentProfiles[0].modeId, "ask");
-  config.daemon.agentProfiles[0].modeId = "plan";
-  await save(path.join(state.home, "config.json"), config);
-  config = await configureDaemon(state);
-  assert.equal(config.daemon.agentProfiles[0].modeId, "full");
-  await catalog(state, [fixtureModels[0]]);
-  config = await configureDaemon(state);
-  assert.equal(config.daemon.agentProfiles[0].model, "kiro-http/fixture-model");
-  assert.equal(config.daemon.agentProfiles[0].cliDefault, true);
+test("model administration cannot override the private authentication store", async (t) => {
+  const data = path.join(await temporary(t), "state");
+  for (const args of [["--auth-file", "foreign.sqlite3"], ["--auth-file=foreign.sqlite3"]])
+    await assert.rejects(main(["models", "--data-dir", data, ...args]), /--data-dir.*private authentication store/);
 });
 
 test("configuration concurrent edit detection does not overwrite the user change", async (t) => {
@@ -655,6 +505,7 @@ test("OMP pins its extension and config while preserving positional flags", () =
   ])
     assert.throws(() => privateOmpArgs([selector, "x"]), /pinned Kiro extension/);
   assert.deepEqual(privateOmpArgs(["--", "--config=literal"]).slice(-2), ["--", "--config=literal"]);
+  assert.deepEqual(privateOmpArgs([]), ["--trusted-extension", pluginExtension, "--config", ompNetworkPolicy]);
 });
 
 test("start uses the desktop app unless --no-app and keeps the main Paseo port reserved", async (t) => {

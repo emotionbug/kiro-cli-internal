@@ -10,9 +10,9 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-assert.ok(process.argv[2], "The bundle root is required");
+assert.ok(process.argv[2] && process.argv[3], "The bundle root and resolved input recipe are required");
 const root = path.resolve(process.argv[2]);
-const inputs = JSON.parse(await readFile(new URL("./inputs.json", import.meta.url), "utf8")).assets;
+const inputs = JSON.parse(await readFile(process.argv[3], "utf8")).assets;
 assert.equal(process.platform, "win32", "Native validation must run on Windows");
 assert.equal(process.arch, "x64");
 assert.equal(process.version, `v${inputs.node.version}`, "Validation must run under the bundled Node");
@@ -55,6 +55,9 @@ function execute(relative, args, timeout = 30000) {
     XDG_STATE_HOME: path.join(home, ".local/state"),
     PASEO_HOME: path.join(home, ".paseo"),
     PI_CODING_AGENT_DIR: path.join(home, "omp-agent"),
+    OMP_KIRO_AUTH_FILE: path.join(home, "auth.sqlite3"),
+    OMP_KIRO_TRANSPORT: "http",
+    OMP_KIRO_DISCOVERY: "manual",
     NO_COLOR: "1",
   };
   const result = spawnSync(path.join(root, relative), args, {
@@ -155,20 +158,21 @@ try {
   assert.equal(typeof Agent, "function");
   assert.equal(typeof setGlobalDispatcher, "function");
 
-  // The OMP extension closure: index.js needs host-supplied @oh-my-pi/pi-ai, so Node loads every
-  // retained server module that index.js and auth-cli.mjs import.
+  // OMP supplies @oh-my-pi/pi-ai. Node checks the projection and exercises the
+  // same signed-out administrative entry as the daemon's explicit catalog hook.
   const plugin = path.join(app, "plugin/omp-kiro");
   const pluginManifest = JSON.parse(await readFile(path.join(plugin, "package.json"), "utf8"));
   assert.equal(pluginManifest.version, inputs.plugin.version);
   assert.deepEqual(pluginManifest.omp?.extensions, ["./index.js"]);
+  const projection = JSON.parse(await readFile(path.join(plugin, "BUNDLE-PROJECTION.json"), "utf8"));
+  assert.equal(projection.upstream.commit, inputs.plugin.commit);
+  assert.deepEqual(projection.entries, ["index.js", "auth-cli.mjs", "setup-device.mjs"]);
   const pluginModules = (await readdir(path.join(plugin, "server")))
     .filter((name) => name.endsWith(".mjs"))
     .sort();
   for (const name of pluginModules) await import(pathToFileURL(path.join(plugin, "server", name)));
-  const { readKiroModelCatalog } = await import(
-    pathToFileURL(path.join(plugin, "server/model-catalog.mjs"))
-  );
-  assert.equal(typeof readKiroModelCatalog, "function");
+  const noAccount = execute("runtime/node/node.exe", [path.join(plugin, "auth-cli.mjs"), "models", "--omp-json"]);
+  assert.deepEqual(JSON.parse(noAccount), [], "Signed-out refresh hook must finish offline without a model");
 
   evidence = {
     platform: process.platform,
@@ -186,6 +190,7 @@ try {
     omp: { executable: omp, version: ompVersion },
     appDependencies: dependencies,
     pluginModulesLoaded: pluginModules.map((name) => `server/${name}`),
+    signedOutCatalogHook: "empty",
     pluginExtensionHostLoaded: false,
     server2019Verified: false,
     scope:

@@ -14,21 +14,33 @@ import {
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { nodeTransportArgs } from "./proxy.mjs";
 
 export const bundleRoot = path.resolve(fileURLToPath(new URL("../../", import.meta.url)));
 export const pluginRoot = path.join(bundleRoot, "app/plugin/omp-kiro");
 export const pluginExtension = path.join(pluginRoot, "index.js");
-export const pluginPin = "87da56a5d308799fba434c558ff08eef718778f7";
+export const pluginAuthCli = path.join(pluginRoot, "auth-cli.mjs");
+export const pluginSetupDevice = path.join(pluginRoot, "setup-device.mjs");
+export const pluginProjection = path.join(pluginRoot, "BUNDLE-PROJECTION.json");
+export const nodeExecutable = path.join(bundleRoot, "runtime/node/node.exe");
 export const profileId = "kiro-http";
 export const daemonExecutable = path.join(bundleRoot, "runtime/passession/paseo.exe");
 export const appExecutable = path.join(bundleRoot, "runtime/passession-app/paseo_sessions.exe");
 export const ompExecutable = path.join(bundleRoot, "runtime/omp/omp.exe");
 export const ompNetworkPolicy = path.join(bundleRoot, "app/omp-network-policy.json");
+export const trustedOmpArgs = () => ["--trusted-extension", pluginExtension, "--config", ompNetworkPolicy];
 // Passession's OMP family maps these mode IDs to --approval-mode yolo|write|always-ask.
 export const ompModes = ["full", "write", "ask"];
 // Built-in Passession providers. This private home exposes only Kiro HTTP.
 const builtinProviders = ["claude", "codex", "copilot", "opencode", "pi", "omp", "antigravity", "muse", "hoplite"];
+
+export async function readPluginPin() {
+  const pin = (await json(pluginProjection))?.upstream?.commit;
+  if (!/^[a-f0-9]{40}$/.test(pin ?? ""))
+    throw new Error("The pinned Kiro extension projection is missing or invalid; use the complete bundle.");
+  return pin;
+}
 
 export async function json(file, fallback = null) {
   try {
@@ -189,7 +201,7 @@ export async function initialize(dataDir) {
   // Native Passession, OMP and desktop state use new directories. Earlier
   // Node-Paseo homes (paseo/) and native-HTTP plugin history (.local/state) are
   // never opened, migrated or reinterpreted.
-  for (const name of ["passession", "omp", "gui", "proxy", "accounts", "catalogs"]) {
+  for (const name of ["passession", "omp", "gui", "proxy", "accounts"]) {
     const dir = path.join(root, name);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const info = await lstat(dir);
@@ -273,17 +285,18 @@ export function ompEnvironment(state, home = homedir()) {
   return {
     PI_CONFIG_DIR: ompConfigDir(state, home),
     PI_CODING_AGENT_DIR: path.join(state.ompDir, "agent"),
-    // OMP 19.4.1 resolves Codex's cache namespace even when the provider is
+    // OMP resolves Codex's cache namespace even when the provider is
     // disabled. Use its shipped wire version rather than querying npm at startup.
     PI_AI_CODEX_CLIENT_VERSION: "0.172.0",
     OMP_KIRO_TRANSPORT: "http",
+    OMP_KIRO_DISCOVERY: "manual",
     OMP_KIRO_AUTH_FILE: state.authFile,
   };
 }
 // The profile directory the child process will see (libuv/Bun os.homedir():
 // USERPROFILE on Windows, HOME elsewhere), not necessarily this process's.
 function environmentHome(entries) {
-  const name = process.platform === "win32" ? /^userprofile$/i : /^home$/;
+  const name = process.platform === "win32" ? /^userprofile$/i : /^HOME$/;
   const value = entries.find(([key]) => name.test(key))?.[1];
   return value && path.isAbsolute(value) ? value : homedir();
 }
@@ -338,132 +351,13 @@ export function runtimeEnv(state, env = process.env) {
     no_proxy: noProxy,
     NODE_OPTIONS: `--max-old-space-size=${state.config.nodeHeapMb}`,
     ...ompEnvironment(state, environmentHome(entries)),
-    KIRO_INTERNAL_DATA_DIR: state.root,
   };
-}
-// Passession model selectors for the OMP family are `<OMP provider>/<model id>`.
-// As omp-kiro's own Passession setup does, a model whose request-fields schema
-// advertises effort levels (thinkingConfig is the plugin's kiroThinkingConfig)
-// offers Auto, Off unless reasoning is mandatory, then the advertised efforts.
-// A previous row's default thinking choice is kept only while still offered;
-// options disappear when the schema no longer advertises them.
-export function modelRows(catalog, thinkingConfig, previousRows, provider = profileId) {
-  if (!Array.isArray(catalog) || !catalog.length)
-    throw new Error("No account model metadata. Run auth.cmd login, then models.cmd.");
-  const ids = new Set();
-  for (const model of catalog) {
-    if (
-      !model ||
-      typeof model.id !== "string" ||
-      !model.id.trim() ||
-      ids.has(model.id)
-    )
-      throw new Error("Invalid or duplicate model ID in account catalog.");
-    ids.add(model.id);
-  }
-  const previousDefaults = new Map(
-    (Array.isArray(previousRows) ? previousRows : [])
-      .filter((row) => row && typeof row === "object" && typeof row.id === "string")
-      .map((row) => [row.id, row.defaultThinkingOptionId]),
-  );
-  return catalog.map((model) => {
-    const id = `${provider}/${model.id}`;
-    const row = {
-      id,
-      label: typeof model.name === "string" && model.name.trim() ? model.name : model.id,
-      ...(model.id === "auto" ? { isDefault: true } : {}),
-    };
-    const thinking = thinkingConfig(model.additionalModelRequestFieldsSchema);
-    if (!thinking) return row;
-    const levels = ["auto", ...(thinking.requiresEffort ? [] : ["off"]), ...thinking.efforts];
-    const previousDefault = previousDefaults.get(id);
-    const defaultLevel = levels.includes(previousDefault)
-      ? previousDefault
-      : (thinking.defaultLevel ?? "auto");
-    return {
-      ...row,
-      thinkingOptions: levels.map((level) => ({
-        id: level,
-        label: level === "xhigh" ? "XHigh" : level[0].toUpperCase() + level.slice(1),
-        ...(level === defaultLevel ? { isDefault: true } : {}),
-      })),
-      defaultThinkingOptionId: defaultLevel,
-    };
-  });
 }
 const exists = (file) =>
   lstat(file).catch((error) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
-const loadServer = (file) => import(pathToFileURL(path.join(pluginRoot, "server", file)).href);
-
-// Resolve only routes reported by the private credential stores. A snapshot
-// can describe models, never supply credentials, enable a signed-out account,
-// or cause a request. Upstream verifies its schema, size and account binding.
-export async function readPortableCatalog(state) {
-  const result = { targets: [], pinned: false, offlineFile: undefined };
-  if (!(await exists(state.authFile)) && !(await readdir(path.join(state.root, "accounts"))).length)
-    return result;
-  const [{ listKiroAccounts, kiroAccountTargets, pinnedKiroTargets }, { readKiroAuth }, { readKiroModelCatalog }] =
-    await Promise.all([loadServer("accounts.mjs"), loadServer("auth.mjs"), loadServer("model-catalog.mjs")]);
-  const accounts = await listKiroAccounts({ authFile: state.authFile, useEnv: false });
-  const { targets } = kiroAccountTargets(accounts);
-  result.pinned = pinnedKiroTargets(targets).length > 0;
-  const credentials = new Map();
-  for (const target of targets) {
-    const snapshots = [path.join(state.root, "catalogs", `${target.provider}.json`)];
-    const selected = target.arn === accounts.find((item) => item.name === target.account)?.selectedArn;
-    if (target.account === "default" && selected) {
-      const legacy = path.join(state.root, "models.json");
-      if (result.pinned) snapshots.push(legacy);
-      else snapshots.unshift(legacy);
-    }
-    for (const file of snapshots) {
-      try {
-        if (!(await exists(file))) continue;
-        if (!credentials.has(target.authFile))
-          credentials.set(target.authFile, await readKiroAuth({ authFile: target.authFile, useEnv: false }));
-        const auth = credentials.get(target.authFile);
-        const models = await readKiroModelCatalog(file, { auth: target.arn ? { ...auth, profile_arn: target.arn } : auth });
-        if (models.length) {
-          result.targets.push({ ...target, selected, models });
-          if (!result.pinned && selected) result.offlineFile = file;
-        }
-        break;
-      } catch {
-        console.warn(`Ignoring stale or invalid ${target.provider} metadata; refresh it with models.cmd.`);
-      }
-    }
-  }
-  return result;
-}
-
-async function passessionModels(catalog, previousRows) {
-  if (!catalog.targets.length) return [];
-  const { kiroThinkingConfig } = await loadServer("effort.mjs");
-  if (!catalog.pinned) return modelRows(catalog.targets[0].models, kiroThinkingConfig, previousRows);
-  const rows = [], pooled = new Map();
-  // Prefer a pinned, explicitly selected profile rather than silently routing
-  // a new enterprise session through a different account in the shared pool.
-  const targets = [...catalog.targets].sort((a, b) => Number(b.selected) - Number(a.selected));
-  for (const target of targets) {
-    const group = modelRows(target.models, kiroThinkingConfig, previousRows, target.provider);
-    for (const row of group) {
-      row.label = `${target.label} · ${row.label} (${target.provider})`;
-      if (rows.length) delete row.isDefault;
-    }
-    rows.push(...group);
-    for (const model of target.models) if (!pooled.has(model.id)) pooled.set(model.id, model);
-  }
-  for (const row of modelRows([...pooled.values()], kiroThinkingConfig, previousRows)) {
-    delete row.isDefault;
-    row.label = `Account pool · ${row.label}`;
-    rows.push(row);
-  }
-  return rows;
-}
-
 export async function configureDaemon(state, { passwordHash, port = state.config.port } = {}) {
   const file = path.join(state.home, "config.json");
   const original = await readFile(file, "utf8").catch((error) => {
@@ -471,91 +365,52 @@ export async function configureDaemon(state, { passwordHash, port = state.config
     throw error;
   });
   const previous = original ? JSON.parse(original) : {};
-  const catalog = await readPortableCatalog(state);
-  const previousProvider = previous.agents?.providers?.[profileId];
-  const models = await passessionModels(catalog, previousProvider?.models);
-  // Keep desired activation separate from catalog gating: an empty model list
-  // would make Passession discover OMP models itself, so no catalog disables it.
-  const gateFile = path.join(state.root, "passession-profile.json");
-  const storedGate = await json(gateFile);
-  const gate = storedGate?.profileId === profileId ? storedGate : null;
-  const configurationHash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-  const changedExternally =
-    gate && original && configurationHash(original) !== gate.configurationHash;
-  let requestedEnabled = gate?.requestedEnabled ?? previousProvider?.enabled ?? true;
-  if (
-    gate &&
-    typeof previousProvider?.enabled === "boolean" &&
-    (previousProvider.enabled !== gate.appliedEnabled ||
-      (changedExternally && previousProvider.enabled === false))
-  )
-    requestedEnabled = previousProvider.enabled;
-  const appliedEnabled = models.length > 0 && requestedEnabled;
   const providers = Object.fromEntries(builtinProviders.map((id) => [id, { enabled: false }]));
-  const previousOptions =
-    previousProvider?.options && typeof previousProvider.options === "object"
-      ? previousProvider.options
-      : {};
+  const previousProvider = previous.agents?.providers?.[profileId];
+  const legacyRows = previousProvider?.models;
+  // Preserve an explicit disable, not the old empty-catalog gate.
+  const configured = previousProvider?.options?.catalogDiscovery === "manual" ||
+    (Array.isArray(legacyRows) && legacyRows.length > 0);
+  const extensionCli = [
+    nodeExecutable, ...nodeTransportArgs, `--max-old-space-size=${state.config.nodeHeapMb}`,
+  ];
   providers[profileId] = {
     extends: "omp",
     label: "Kiro HTTP",
-    // --trusted-extension loads this exact file without ambient extension or
-    // hook discovery. No npm or network is used to load it.
-    command: [ompExecutable, "--trusted-extension", pluginExtension, "--config", ompNetworkPolicy],
-    env: {
-      ...Object.fromEntries(
-        Object.entries(previousProvider?.env ?? {}).filter(
-          ([key]) =>
-            !/^(?:OMP_|PI_|PASEO_|KIRO_API_(?:KEY|REGION)$|HOME$|USERPROFILE$|NODE_OPTIONS$|BUN_|XDG_|HTTPS?_PROXY$|ALL_PROXY$|NO_PROXY$|NODE_EXTRA_CA_CERTS$)/i.test(
-              key,
-            ),
-        ),
-      ),
-      ...ompEnvironment(state),
-      ...(catalog.offlineFile ? { OMP_KIRO_MODEL_CATALOG_FILE: catalog.offlineFile } : {}),
+    command: [ompExecutable, ...trustedOmpArgs()],
+    env: ompEnvironment(state, environmentHome(Object.entries(process.env))),
+    // No static model inventory. Passession reads OMP's catalog and forwards
+    // explicit setup and refresh through the extension's own private helpers.
+    options: {
+      rpcTimeoutMs: previousProvider?.options?.rpcTimeoutMs ?? 120000,
+      catalogDiscovery: "manual",
+      catalogRefreshCommand: [...extensionCli, pluginAuthCli, "models", "--omp-json"],
+      setupCommand: [...extensionCli, pluginSetupDevice],
     },
-    // Compiled OMP plus extension loading can exceed the 20 s default ready
-    // wait on a cold Windows start; an explicit user value is retained.
-    options: { rpcTimeoutMs: 120000, ...previousOptions },
-    enabled: appliedEnabled,
-    models,
+    enabled: !configured || previousProvider?.enabled !== false,
   };
   const profiles = (previous.daemon?.agentProfiles ?? []).filter(
     (profile) => profile.id !== profileId && profile.provider === profileId,
   );
-  const automatic = models.find((model) => model.isDefault) ?? models[0];
   const previousProfile = previous.daemon?.agentProfiles?.find(
     (profile) => profile.id === profileId,
   );
-  // When upgrading from a single route, keep its model on the selected
-  // profile. The old kiro-http ID now means a pool, not an account pin.
-  let previousId = previousProfile?.model;
-  if (catalog.pinned && previousId?.startsWith(`${profileId}/`) &&
-      !previousProvider?.models?.some((row) => typeof row?.id === "string" && !row.id.startsWith(`${profileId}/`)))
-    previousId = `${automatic?.id.split("/")[0]}${previousId.slice(profileId.length)}`;
-  const preferred = models.find((model) => model.id === previousId) ?? automatic;
-  const profileSettings = { ...previousProfile };
-  delete profileSettings.model;
-  let requestedCliDefault =
-    gate?.requestedCliDefault ??
-    previousProfile?.cliDefault ??
-    !profiles.some((profile) => profile.cliDefault);
-  if (
-    gate &&
-    typeof previousProfile?.cliDefault === "boolean" &&
-    (previousProfile.cliDefault !== gate.appliedCliDefault ||
-      (changedExternally && previousProfile.cliDefault === false))
-  )
-    requestedCliDefault = previousProfile.cliDefault;
-  const appliedCliDefault = appliedEnabled && Boolean(preferred) && requestedCliDefault;
+  const { model, ...profileSettings } = previousProfile ?? {};
+  // The old wrapper set this model from its own static catalog. Do not
+  // resurrect that automatic selection or turn stale rows into live models.
+  const legacyDefault = Array.isArray(legacyRows)
+    ? (legacyRows.find((row) => row?.isDefault) ?? legacyRows[0])?.id
+    : undefined;
   profiles.unshift({
     ...profileSettings,
     id: profileId,
     name: previousProfile?.name ?? "Kiro HTTP",
     provider: profileId,
     modeId: ompModes.includes(previousProfile?.modeId) ? previousProfile.modeId : "full",
-    cliDefault: appliedCliDefault,
-    ...(preferred ? { model: preferred.id } : {}),
+    cliDefault: configured && previousProfile?.cliDefault === false
+      ? false
+      : !profiles.some((profile) => profile.cliDefault),
+    ...(model && model !== legacyDefault ? { model } : {}),
   });
   const next = {
     ...previous,
@@ -577,13 +432,5 @@ export async function configureDaemon(state, { passwordHash, port = state.config
     },
   };
   await save(file, next, original);
-  await save(gateFile, {
-    profileId,
-    requestedEnabled,
-    appliedEnabled,
-    requestedCliDefault,
-    appliedCliDefault,
-    configurationHash: configurationHash(`${JSON.stringify(next, null, 2)}\n`),
-  });
   return next;
 }

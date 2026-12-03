@@ -86,7 +86,8 @@ async function qualify() {
   environment.OMP_KIRO_TRANSPORT = "acp";
   const children = new Set(), sockets = new Set(), servers = new Set();
   let daemon, fixtureFailure, cleanStop = false;
-  let generations = 0, catalogs = 0, searches = 0, quotaRequests = 0;
+  let generations = 0, proxyConnects = 0, searches = 0, quotaRequests = 0;
+  const catalogProfiles = [];
   const violations = [], sequence = [], cadence = [];
   const observedModels = [];
   const fileText = "KIRO_OMP_REAL_WRITE\nUnicode: 한글 ✓\n";
@@ -163,6 +164,51 @@ async function qualify() {
     await checked(cmd("stop", [], { timeout: 45000 }), "Private stop");
     await Promise.race([daemon.done, delay(45000, undefined, { ref: false }).then(() => { throw new Error("Launcher did not exit after stop"); })]);
   }
+  async function withPrivateDaemon(port, exercise, clientType = "cli") {
+    const token = (await readFile(path.join(data, "passession", "local-credential"), "utf8")).trim();
+    assert.ok(/^[a-zA-Z0-9_-]{43}$/.test(token), "Missing private owner credential");
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    function expect(match, send) {
+      return new Promise((resolve, reject) => {
+        const abort = new AbortController();
+        const deadline = setTimeout(() => fail("Private daemon response timed out"), 90000);
+        function finish() { clearTimeout(deadline); abort.abort(); }
+        function fail(reason) { finish(); reject(new Error(reason)); }
+        ws.addEventListener("error", () => fail("Private daemon WebSocket failed"), { signal: abort.signal });
+        ws.addEventListener("close", () => fail("Private daemon WebSocket closed"), { signal: abort.signal });
+        ws.addEventListener("message", ({ data }) => {
+          if (typeof data !== "string") return;
+          try {
+            const message = JSON.parse(data).message;
+            if (message && match(message)) { finish(); resolve(message.payload); }
+          } catch {
+            fail("Private daemon returned an invalid response");
+          }
+        }, { signal: abort.signal });
+        if (ws.readyState === WebSocket.CONNECTING)
+          ws.addEventListener("open", send, { once: true, signal: abort.signal });
+        else send();
+      });
+    }
+    const send = (frame) => ws.send(JSON.stringify(frame));
+    try {
+      const hello = await expect(({ type, payload }) => type === "status" && payload?.status === "server_info", () =>
+        send({
+          type: "hello", protocolVersion: 1, clientType, clientId: "portable-windows-fixture",
+          capabilities: { all_providers: true },
+          auth: { kind: "localCredential", token },
+        }));
+      if (clientType === "mobile") assert.equal(hello.capabilities?.provider_setup, true);
+      return await exercise((type, fields) => {
+        const requestId = randomBytes(16).toString("hex");
+        const expected = type.replace(/_request$/, "_response");
+        return expect(({ type, payload }) => type === expected && payload?.requestId === requestId,
+          () => send({ type: "session", message: { ...fields, type, requestId } }));
+      });
+    } finally {
+      ws.close();
+    }
+  }
   function completedResult(state, id) {
     const results = records(state, (item) => item.toolUseId === id && "status" in item);
     assert.equal(results.length, 1, "Completed tool result must be preserved exactly once");
@@ -232,11 +278,18 @@ async function qualify() {
           return;
         }
         if (target === "KiroControlPlaneBearerService.ListAvailableModels") {
-          catalogs++;
+          catalogProfiles.push(body.profileArn);
           assert.ok([selectedProfileArn, otherProfileArn].includes(body.profileArn), "Requested models for a foreign profile");
           response.writeHead(200, { "content-type": "application/x-amz-json-1.0" });
           const id = body.profileArn === selectedProfileArn ? "fixture-named" : "fixture-alternate";
-          response.end(JSON.stringify({ models: ["auto", id].map((modelId) => ({ modelId, modelName: modelId, tokenLimits: { maxInputTokens: 100000, maxOutputTokens: 8192 } })) }));
+          response.end(JSON.stringify({ models: ["auto", id].map((modelId) => ({
+            modelId, modelName: modelId, tokenLimits: { maxInputTokens: 100000, maxOutputTokens: 8192 },
+            ...(modelId === "fixture-alternate" ? {
+              additionalModelRequestFieldsSchema: {
+                properties: { reasoning: { properties: { effort: { enum: ["low", "high"], default: "low" } } } },
+              },
+            } : {}),
+          })) }));
           return;
         }
         if (target === "AmazonCodeWhispererService.GetUsageLimits") {
@@ -330,6 +383,7 @@ async function qualify() {
       response.writeHead(403).end();
     });
     proxyServer.on("connect", (request, client, head) => {
+      proxyConnects++;
       if (!request.url?.endsWith(":443") || !serviceHosts.has(request.url.slice(0, -4))) {
         rejectedDestination("CONNECT", request.url); client.end("HTTP/1.1 403 Forbidden\r\n\r\n"); return;
       }
@@ -345,9 +399,34 @@ async function qualify() {
     const neighbor = http.createServer((_request, response) => response.end("UNRELATED_SERVICE_UNCHANGED"));
     const neighborPort = await listen(neighbor);
     const networkArgs = ["--mode", "manual", "--proxy", `http://127.0.0.1:${proxyPort}`];
-    report.phase = "setup and explicit credential import";
+    report.phase = "signed-out offline startup and private login setup";
     await checked(cmd("setup", ["--accept-plugin-code", "--password-stdin", "--port", String(port)], { stdin: `${password}\n` }), "Setup");
     await checked(cmd("network", networkArgs), "Network without CA");
+    await start();
+    await withPrivateDaemon(port, async (request) => {
+      const snapshot = await request("get_providers_snapshot_request", { cwd: workspace });
+      const enabled = snapshot.entries.filter((entry) => entry.enabled);
+      assert.deepEqual(enabled.map(({ provider }) => provider), ["kiro-http"]);
+      assert.equal(enabled[0].catalogDiscovery, "manual", "Pinned Passession must support manual discovery");
+      assert.equal(enabled[0].setupAvailable, true);
+      assert.deepEqual(enabled[0].models ?? [], [], "Signed-out startup advertised a model");
+      const setup = (operation, fields = {}) => request("provider_setup_request", { provider: "kiro-http", operation, ...fields });
+      let state = await setup("start");
+      assert.ok(state.setupId && !state.error, "Provider setup was not available without models or a session");
+      const { setupId } = state;
+      await until(async () => {
+        if (!state.step) state = await setup("poll", { setupId });
+        assert.ok(!state.error, "Provider setup failed before prompting");
+        return state.step !== null;
+      }, "Private login account-name prompt");
+      assert.equal(state.step.kind, "input");
+      assert.ok(!(await setup("cancel", { setupId })).error, "Provider setup cancellation failed");
+    }, "mobile"); // Model the direct authenticated app connection, not the administrative CLI.
+    assert.equal(proxyConnects, 0, "Signed-out startup/setup contacted upstream");
+    assert.equal(generations, 0);
+    report.providerSetup = { availableWithoutModels: true, cancelledAtFirstPrompt: true, upstreamConnections: 0 };
+    await stop();
+    report.phase = "explicit credential import";
     const privateStatus = async (name = "default") =>
       JSON.parse(await checked(cmd("auth", ["status", "--account", name, "--json"]), "Private credential status"));
     const beforeImport = await privateStatus();
@@ -362,17 +441,19 @@ async function qualify() {
     assert.equal((await privateStatus()).kind, "social", "Import did not populate the managed database");
     assert.equal(await digest(sourceDb), sourceHash, "Import modified the original store");
     report.phase = "strict TLS and account catalog";
-    assert.notEqual((await cmd("models").done).code, 0, "Untrusted certificate accepted");
-    assert.equal(catalogs, 0, "Authenticated request crossed an untrusted connection");
+    const beforeUntrusted = proxyConnects;
+    assert.notEqual((await cmd("models", ["--account", "default"]).done).code, 0, "Untrusted certificate accepted");
+    assert.ok(proxyConnects > beforeUntrusted, "Explicit model refresh did not attempt HTTPS");
+    assert.equal(catalogProfiles.length, 0, "Authenticated request crossed an untrusted connection");
     await checked(cmd("network", [...networkArgs, "--ca", ca]), "Approved fixture CA");
     report.phase = "named Identity Center device login and logout";
     await enterprise.exercise((args) => checked(cmd("auth", args), `Enterprise ${args[0]}`));
     report.identityCenter = { pendingThenApproved: true, explicitProfileSelected: true, scopedLogout: true, defaultLoginPreserved: true };
-    await checked(cmd("models", ["--account", "default"]), "Legacy single-account catalog");
-    const legacyCatalog = JSON.parse(await readFile(path.join(data, "models.json"), "utf8"));
-    assert.deepEqual(legacyCatalog.models.map((item) => item.id), ["auto", "fixture-alternate"]);
+    const listing = JSON.parse(await checked(cmd("models", ["--account", "default", "--json"]), "Default account catalog"));
+    assert.equal(listing.account, "default");
+    assert.deepEqual(listing.providers.map(({ provider }) => provider), ["kiro-http"]);
+    assert.deepEqual(listing.providers[0].models.map(({ id }) => id), ["auto", "fixture-alternate"]);
     await checked(cmd("auth", ["logout"]), "Default logout");
-    await assert.rejects(readFile(path.join(data, "models.json")), { code: "ENOENT" });
     await checked(cmd("auth", ["import-cli", "--account", account]), "Named credential import");
     const named = await privateStatus(account);
     assert.equal(named.kind, "social");
@@ -387,16 +468,44 @@ async function qualify() {
     assert.equal(selected.arn, selectedProfileArn);
     const listed = JSON.parse(await checked(cmd("auth", ["accounts", "--json"]), "Named account inventory"));
     assert.ok(listed.targets.some((target) => target.account === account && target.provider === pinnedProvider && target.pinned));
-    await checked(cmd("models", ["--account", account, "--profile", selectedProfileArn]), "Pinned model catalog");
     const quota = JSON.parse(await checked(cmd("usage", ["--account", account, "--profile", selectedProfileArn]), "Pinned profile usage"));
     const balance = quota.balances.find((item) => item.id === "credits-base");
     assert.equal(balance.used, 12.375); assert.equal(balance.limit, 100.5); assert.equal(balance.remaining, 88.125);
-    const catalogFile = path.join(data, "catalogs", `${pinnedProvider}.json`);
-    const catalog = JSON.parse(await readFile(catalogFile, "utf8"));
-    assert.deepEqual(catalog.models.map((item) => item.id).sort(), ["auto", "fixture-named"]);
     assert.equal(quotaRequests, 1, "Explicit usage should perform one quota request");
-    report.phase = "real OMP generation and recovery";
+    report.phase = "signed-in passive discovery and explicit native catalog refresh";
+    const connectsBeforeStart = proxyConnects;
     await start();
+    const liveModels = await withPrivateDaemon(port, async (request) => {
+      const snapshot = await request("get_providers_snapshot_request", { cwd: workspace });
+      const enabled = snapshot.entries.filter((entry) => entry.enabled);
+      assert.deepEqual(enabled.map(({ provider }) => provider), ["kiro-http"]);
+      assert.equal(enabled[0].catalogDiscovery, "manual");
+      assert.deepEqual(enabled[0].models ?? [], []);
+      assert.equal(proxyConnects, connectsBeforeStart, "Passive catalog read contacted upstream");
+      const refresh = await request("refresh_providers_snapshot_request", { cwd: workspace, providers: ["kiro-http"] });
+      assert.equal(refresh.acknowledged, true);
+      const response = await request("list_provider_models_request", { cwd: workspace, provider: "kiro-http" });
+      assert.equal(response.error, null);
+      return response.models;
+    });
+    assert.ok(proxyConnects > connectsBeforeStart, "Native catalog refresh did not contact Kiro");
+    assert.ok(liveModels.some(({ id }) => id === `${pinnedProvider}/fixture-named`));
+    const alternate = liveModels.find(({ id }) => id === "kiro-http/fixture-alternate");
+    assert.deepEqual(alternate?.thinkingOptions?.map(({ id }) => id), ["auto", "low", "high"]);
+    assert.equal(alternate.defaultThinkingOptionId, "low");
+    const allowed = new Set(listed.targets.map(({ provider }) => provider));
+    allowed.add("kiro-http");
+    assert.ok(liveModels.every(({ id }) => allowed.has(id.split("/")[0])), "Native catalog exposed an unrelated provider");
+    const beforeScoped = catalogProfiles.length;
+    const scoped = JSON.parse(await checked(cmd("models", ["--account", account, "--profile", selectedProfileArn, "--json"]), "Scoped pinned model catalog"));
+    assert.equal(scoped.account, account);
+    assert.deepEqual(scoped.providers.map(({ provider }) => provider), [pinnedProvider]);
+    const scopedModels = scoped.providers[0].models.map(({ id }) => id).sort();
+    assert.deepEqual(scopedModels, ["auto", "fixture-named"]);
+    assert.deepEqual(catalogProfiles.slice(beforeScoped), [selectedProfileArn], "Scoped refresh requested a different profile");
+    assert.equal(generations, 0, "Catalog refresh generated a turn");
+    assert.equal((await cmd("setup", []).done).code, 1, "Setup did not guard the running daemon");
+    report.phase = "real OMP generation and recovery";
     const result = JSON.parse(await checked(cmd("paseo", ["--", "run", `${promptMarker}: write the requested file and perform the requested Kiro search.`, "--provider", "kiro-http", "--model", `${pinnedProvider}/fixture-named`, "--mode", "full", "--cwd", workspace, "--wait-timeout", "240s", "--json"], { timeout: 270000 }), "Passession OMP run with pinned named profile"));
     if (fixtureFailure) throw fixtureFailure;
     assert.equal(result.status, "completed", "Real OMP session did not complete");
@@ -408,6 +517,7 @@ async function qualify() {
     assert.equal(await readFile(outputFile, "utf8"), guardedText);
     assert.deepEqual(sequence, ["503", "write", "partial-disconnect", "search-tool", "search", "final"]);
     report.phase = "restart and persisted session resume";
+    const beforeRestart = catalogProfiles.length;
     await stop();
     await start();
     assert.ok((await logs()).includes(finalText), "Daemon restart lost persisted history");
@@ -415,20 +525,18 @@ async function qualify() {
     assert.equal(resumed.status, "completed");
     assert.ok((await logs()).includes("KIRO_PORTABLE_RESUME_OK"), "Resumed response not persisted");
     assert.equal(generations, 6); assert.equal(searches, 1);
+    assert.equal(catalogProfiles.length, beforeRestart, "Restart/resume did not reuse the extension's verified offline catalog");
     assert.equal(quotaRequests, 1, "Pinned generation queried quotas to choose a different profile");
-    report.phase = "Passession OMP extension command";
-    const generationsBeforeCommand = generations;
-    const slash = JSON.parse(await checked(cmd("paseo", ["--", "send", result.agentId, "/kiro", "--json"]), "Invoke /kiro through Passession"));
-    if (fixtureFailure) throw fixtureFailure;
-    assert.equal(slash.status, "completed", "The Kiro extension command did not complete");
-    const commandMessages = JSON.parse(await checked(cmd("paseo", ["--", "agent", "logs", result.agentId, "--filter", "assistant_message", "--json"]), "Kiro extension command output"));
-    const commandResult = commandMessages.find(({ text }) => text?.startsWith("Kiro commands\n"));
-    assert.ok(commandResult, "Passession did not expose the Kiro command result");
-    assert.match(commandResult.text, /Transport: direct HTTP/);
-    const commandNames = commandResult.text.match(/^\/kiro(?:-[a-z]+)?(?=\s)/gm);
-    assert.deepEqual(commandNames, ["/kiro", "/kiro-status", "/kiro-models", "/kiro-usage", "/kiro-profiles", "/kiro-profile", "/kiro-accounts", "/kiro-model"]);
-    assert.equal(generations, generationsBeforeCommand, "The Kiro extension command triggered model generation");
-    report.slashCommand = { invocation: "/kiro", listed: commandNames, generationRequests: generations - generationsBeforeCommand };
+    report.phase = "registered OMP extension commands";
+    const generationsBeforeCommands = generations;
+    const commands = await withPrivateDaemon(port, (request) => request("list_commands_request", { agentId: result.agentId }));
+    assert.equal(commands.error, null);
+    const commandNames = commands.commands.map(({ name }) => name);
+    for (const name of ["kiro", "kiro-models", "kiro-accounts"])
+      assert.ok(commandNames.includes(name), `OMP did not register ${name}`);
+    assert.ok(!commandNames.includes("kiro-login"), "Shared Passession chat exposed an identity command");
+    assert.equal(generations, generationsBeforeCommands, "Listing extension commands generated a turn");
+    report.extensionCommands = { listed: commandNames.filter((name) => /^kiro(?:-|$)/.test(name)), generationRequests: 0 };
     report.phase = "owned cleanup and bundle integrity";
     await stop(); cleanStop = true;
     await checked(cmd("stop"), "Idempotent stop");
@@ -436,14 +544,15 @@ async function qualify() {
     await checked(cmd("doctor", ["--verify-all"]), "Doctor");
     await checked(cmd("auth", ["logout", "--account", account]), "Named logout");
     assert.equal((await privateStatus(account)).loggedIn, false);
-    await assert.rejects(readFile(catalogFile), { code: "ENOENT" });
+    await assert.rejects(readFile(path.join(data, "models.json")), { code: "ENOENT" });
+    await assert.rejects(readdir(path.join(data, "catalogs")), { code: "ENOENT" });
     assert.deepEqual(await inventory(bundle), pristine, "Runtime modified or added bundle files");
     assert.equal(violations.length, 0, "Unapproved proxy destination attempted");
     report.chain = { provider: "kiro-http", engine: "omp", generations, requestedModel: "fixture-named", selectedModels: observedModels, sequence, retryCadence: cadence, realTools: ["write", "web_search"], completedWriteNotRepeated: true, persistedResume: true, fileSHA256: createHash("sha256").update(guardedText).digest("hex") };
     report.transport = { backend: "WinHTTP/SSPI", mode: "manual", untrustedTlsRejected: true, approvedCaAccepted: true, upstreamSockets: "loopback only" };
     report.quota = { used: balance.used, limit: balance.limit, remaining: balance.remaining, requests: quotaRequests };
-    report.catalog = { requests: catalogs, models: catalog.models.map((item) => item.id) };
-    report.profileRouting = { availableProfiles: profiles.profiles.length, pinnedProvider, namedAccountIsolated: true, legacyCatalogVerified: true };
+    report.catalog = { requests: catalogProfiles.length, models: scopedModels, explicitRefreshVerified: true, passiveUpstreamRequests: 0 };
+    report.profileRouting = { availableProfiles: profiles.profiles.length, pinnedProvider, namedAccountIsolated: true, defaultCatalogVerified: true };
     report.webSearch = { requests: searches, citationAndQuotationLimitPreserved: true, returnedSourcesFetched: 0 };
     report.applicationProxyViolations = { count: violations.length };
     report.cleanup = { foregroundLauncherExited: true, unrelatedServicePreserved: true, bundleUnchanged: true };

@@ -27,9 +27,9 @@ const inputs = JSON.parse(await readFile(path.join(repo, "build/inputs.json"), "
 const options = new Map();
 for (let i = 2; i < process.argv.length; i += 2) {
   const flag = process.argv[i];
-  if (!["--output", "--cache"].includes(flag) || !process.argv[i + 1] || options.has(flag)) {
+  if (!["--output", "--cache", "--component-inputs"].includes(flag) || !process.argv[i + 1] || options.has(flag)) {
     throw new Error(
-      "Usage: node build/build-bundle.mjs --output <absolute absent root> [--cache <absolute directory>]",
+      "Usage: node build/build-bundle.mjs --output <absolute absent root> [--cache <absolute directory>] [--component-inputs <absolute JSON file>]",
     );
   }
   if (!path.isAbsolute(process.argv[i + 1])) throw new Error(`${flag} must be absolute`);
@@ -42,6 +42,7 @@ if (process.platform !== "win32" || process.arch !== "x64") {
     `A complete bundle must be built on Windows x64: native Passession, OMP, utilities and the WinHTTP/SSPI helper must execute under bundled Node ${inputs.assets.node.version}.`,
   );
 }
+if (inputs.target !== "win32-x64") throw new Error("Input recipe must target Windows x64.");
 const cache = options.get("--cache") ?? path.join(repo, ".work/download-cache");
 const zipPath = `${output}.zip`;
 for (const target of [output, zipPath, `${zipPath}.sha256`]) {
@@ -409,16 +410,19 @@ internal static class OwnedCommand {
 }
 async function acquire(name) {
   const spec = inputs.assets[name];
+  const sourceBuilt = inputs.passessionSource && ["passessionDaemon", "passessionApp"].includes(name);
   if (!/^https:\/\//.test(spec.url) || !/^[a-f0-9]{64}$/.test(spec.sha256))
     throw new Error(`Unpinned input: ${name}`);
-  const extension =
-    new URL(spec.url).pathname.match(/(\.tar\.gz|\.7z\.exe|\.zip|\.exe)$/)?.[1] ?? ".asset";
+  const extension = sourceBuilt ? ".zip" :
+    (new URL(spec.url).pathname.match(/(\.tar\.gz|\.7z\.exe|\.zip|\.exe)$/)?.[1] ?? ".asset");
   const destination = path.join(cache, `${name}-${spec.sha256}${extension}`);
   if (await exists(destination)) {
     if ((await digest(destination)) !== spec.sha256)
       throw new Error(`Corrupt cached ${name}; remove ${destination} and retry`);
     return destination;
   }
+  if (sourceBuilt)
+    throw new Error(`Source-built ${name} is missing from the verified component cache: ${destination}`);
   const partial = path.join(work, `${name}${extension}`);
   const response = await fetch(spec.url, {
     signal: AbortSignal.any([producerAbort.signal, AbortSignal.timeout(600000)]),
@@ -503,9 +507,8 @@ function assertSafeMember(member) {
 const ordinal = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const sameEntries = (a, b) =>
   JSON.stringify(Object.entries(a ?? {}).sort()) === JSON.stringify(Object.entries(b ?? {}).sort());
-// Official Passession component ZIPs carry component-build-<id>.json. Its identity, executable
-// digest and requirements must equal the pin (from components-windows-x64.json), and the
-// extracted tree must be exactly its per-file SHA-256 inventory, as upstream's verify_object checks.
+// Upstream Passession component ZIPs carry a source/build descriptor. Check its
+// identity, ABI, executable and every archive member against the selected pins.
 async function passessionComponent(directory, pin) {
   const { id, target, inputHash, abiVersion, requires } = pin.component;
   const relative = path.relative(output, directory).replaceAll("\\", "/");
@@ -525,7 +528,7 @@ async function passessionComponent(directory, pin) {
     descriptor.executableSha256 !== pin.executableSha256 ||
     !sameEntries(descriptor.requires, requires)
   )
-    throw new Error(`Passession ${id} component descriptor differs from the pinned release: ${relative}`);
+    throw new Error(`Passession ${id} component descriptor differs from the selected pin: ${relative}`);
   const dependencies = descriptor.dependencies ?? {};
   if (
     !descriptor.licenses?.length ||
@@ -551,7 +554,7 @@ async function passessionComponent(directory, pin) {
     component: { id, target, inputHash, abiVersion },
   };
 }
-// The daemon component also carries upstream runtime/provenance markers for the pinned release.
+// The daemon also carries upstream runtime and clean-source provenance markers.
 async function passessionDaemonIdentity(directory) {
   const pin = inputs.assets.passessionDaemon;
   const identity = await passessionComponent(directory, pin);
@@ -569,14 +572,14 @@ async function passessionDaemonIdentity(directory) {
       marker.runtime !== "rust" ||
       marker.release !== true
     )
-      throw new Error(`Passession identity marker differs from the pinned release: ${identity.root}`);
+      throw new Error(`Passession identity marker differs from the selected pin: ${identity.root}`);
   }
   if (
     provenance.repository !== "emotionbug/Passession" ||
     provenance.sourceDirty !== false ||
     provenance.executableSha256 !== identity.sha256
   )
-    throw new Error(`Passession provenance is not the official clean release: ${identity.root}`);
+    throw new Error(`Passession provenance does not identify the clean pinned build: ${identity.root}`);
   const descriptor = JSON.parse(
     await readFile(path.join(directory, "desktop-runtime.json"), "utf8"),
   );
@@ -649,9 +652,43 @@ async function guardPayload(source) {
   }
 }
 
+async function selectPassessionComponents() {
+  const source = inputs.passessionSource;
+  if (source && (source.repository !== "https://github.com/emotionbug/Passession" ||
+      !/^[a-f0-9]{40}$/.test(source.commit ?? "")))
+    throw new Error("Passession source build requires the upstream repository and an immutable commit.");
+  const supplied = options.get("--component-inputs");
+  const pins = supplied
+    ? JSON.parse(await readFile(supplied, "utf8"))
+    : source
+      ? await (await import("./prepare-passession.mjs")).preparePassession(source, cache)
+      : { passessionDaemon: inputs.assets.passessionDaemon, passessionApp: inputs.assets.passessionApp };
+  if (!pins || Object.keys(pins).sort().join(",") !== "passessionApp,passessionDaemon")
+    throw new Error("Component input JSON must contain both passessionApp and passessionDaemon only.");
+  const { passessionApp: app, passessionDaemon: daemon } = pins;
+  const expected = source ?? inputs.assets.passessionDaemon;
+  for (const [pin, id, executable] of [[app, "app", "paseo_sessions.exe"], [daemon, "daemon", "paseo.exe"]]) {
+    if (pin?.repository !== expected?.repository || pin?.commit !== expected?.commit ||
+        !/^[a-f0-9]{40}$/.test(pin?.commit ?? "") || !pin.version || pin.version !== daemon?.version ||
+        (source && pin.url !== `${source.repository}/tree/${source.commit}`) ||
+        pin.executable !== executable || !/^[a-f0-9]{64}$/.test(pin.executableSha256 ?? "") ||
+        pin.component?.id !== id || pin.component?.target !== "windows-x64" ||
+        !/^[a-f0-9]{64}$/.test(pin.component.inputHash ?? "") ||
+        !Number.isInteger(pin.component.abiVersion) ||
+        !pin.component.requires || Array.isArray(pin.component.requires) ||
+        typeof pin.component.requires !== "object")
+      throw new Error(`Invalid Passession ${id} component pin for the selected upstream source.`);
+  }
+  if (app.component.requires.daemon !== daemon.component.abiVersion)
+    throw new Error("Passession app and daemon component ABI requirements do not match.");
+  Object.assign(inputs.assets, pins);
+}
+
 try {
   checkpoint("owned-process-supervisor");
   await prepareCommandSupervisor();
+  checkpoint("passession-components");
+  await selectPassessionComponents();
   checkpoint("payload");
   const payload = path.join(repo, "payload");
   await guardPayload(payload);
@@ -784,8 +821,8 @@ try {
   const disabledProviders = [...new Set([
     ...ompCatalog.providers.map((row) => row[0]),
     ...Object.keys(ompRules.providers),
-    // Implicit local discovery in OMP's config/model-registry.ts; absent from both JSON registries.
-    "llama.cpp",
+    // Implicit keyless discovery in OMP's config/model-registry.ts.
+    "ollama", "llama.cpp", "apple", "lm-studio",
   ])].sort();
   if (!disabledProviders.length ||
       disabledProviders.some((id) => typeof id !== "string" || (id !== "llama.cpp" && !/^[a-z0-9][a-z0-9-]*$/.test(id)) || id === "kiro-http"))
@@ -842,8 +879,10 @@ try {
     throw new Error("Plugin source version does not match pin");
   if (JSON.stringify(published.omp?.extensions) !== JSON.stringify(["./index.js"]))
     throw new Error("Plugin OMP extension entry changed");
-  // Passession loads the bundled OMP extension; setup.mjs is not part of this runtime.
-  const pluginClosure = await moduleClosure(source, ["index.js", "auth-cli.mjs"]);
+  // The OMP extension, administrative CLI and private setup helper are the only
+  // plugin execution entries. The upstream installer (setup.mjs) is not used.
+  const pluginEntries = ["index.js", "auth-cli.mjs", "setup-device.mjs"];
+  const pluginClosure = await moduleClosure(source, pluginEntries);
   const pluginShipped = (name) =>
     pluginClosure.files.has(name) || /^(?:docs\/|LICENSE$|README\.md$)/.test(name);
   await copyTree(source, plugin, pluginShipped);
@@ -856,14 +895,14 @@ try {
   await json(path.join(plugin, "package.json"), productionManifest);
   await json(path.join(plugin, "BUNDLE-PROJECTION.json"), {
     upstream: inputs.assets.plugin,
-    entries: ["index.js", "auth-cli.mjs"],
+    entries: pluginEntries,
     moduleClosure: [...pluginClosure.files].sort(ordinal),
     hostModules: [...pluginClosure.hostModules].sort(ordinal),
     omittedFiles: (await tree(source))
       .map((file) => file.path)
       .filter((name) => !pluginShipped(name)),
     modifications: [
-      "Only the module closure of the OMP extension (index.js) and auth CLI (auth-cli.mjs), with docs, README and LICENSE, is shipped; setup.mjs, tests and development files are omitted",
+      "Only the closure of the OMP extension, administrative CLI and private device-login helper, with docs, README and LICENSE, is shipped; setup.mjs, tests and development files are omitted",
       "package.json: removed scripts, devDependencies and the publish file list; @oh-my-pi/pi-ai remains a host-supplied optional peer",
     ],
     originalPackageManifest: published,
@@ -920,6 +959,7 @@ try {
     "omp.cmd",
     "app.cmd",
     "app/lib/run.mjs",
+    "app/lib/usage-worker.mjs",
     "app/omp-network-policy.json",
     "runtime/node/node.exe",
     "runtime/git/bin/bash.exe",
@@ -936,6 +976,7 @@ try {
     "runtime/omp/omp.exe",
     "app/plugin/omp-kiro/index.js",
     "app/plugin/omp-kiro/auth-cli.mjs",
+    "app/plugin/omp-kiro/setup-device.mjs",
     "app/plugin/omp-kiro/server/auth.mjs",
     "app/plugin/omp-kiro/server/model-catalog.mjs",
     "app/plugin/omp-kiro/server/http.mjs",
@@ -962,7 +1003,9 @@ try {
     PATH: env.PATH,
   };
   checkpoint("native-validation");
-  const validationText = await run(node, [path.join(repo, "build/validate-windows.mjs"), output], {
+  const validationInputs = path.join(work, "validation-inputs.json");
+  await json(validationInputs, inputs);
+  const validationText = await run(node, [path.join(repo, "build/validate-windows.mjs"), output, validationInputs], {
     cwd: app,
     env: probeEnv,
     capture: true,
@@ -998,9 +1041,12 @@ try {
   );
   await copyFile(path.join(plugin, "LICENSE"), path.join(licenses, "KIRO-HTTP-PLUGIN-LICENSE.txt"));
   const daemonPin = inputs.assets.passessionDaemon;
+  const passessionBuild = inputs.passessionSource
+    ? "unmodified upstream component binaries built here from the pinned clean source"
+    : `unmodified official release component binaries (release ${daemonPin.releaseTag})`;
   await writeFile(
     path.join(licenses, "SOURCE-AVAILABILITY.txt"),
-    `Git for Windows is redistributed as its complete, unmodified PortableGit distribution; licenses and third-party notices remain under runtime/git. The upstream Git source package is included in LICENSES/sources/${gitSourceName}. Additional bundled MSYS2 component sources/build recipes are available from https://gitforwindows.org/third-party.html and https://github.com/git-for-windows/MSYS2-packages and https://github.com/git-for-windows/MINGW-packages . Preserve these notices when redistributing.\nPassession ${daemonPin.version} (Apache-2.0) native daemon and desktop client are the unmodified official release component binaries of ${daemonPin.repository} at ${daemonPin.commit} (release ${daemonPin.releaseTag}); source is available at ${daemonPin.repository}/tree/${daemonPin.commit}. runtime/passession is the complete daemon component ZIP. runtime/passession-app is the complete app component ZIP with the complete daemon component ZIP at runtime/, the upstream Windows package roots; each tree matches its component-build-*.json file inventory. The tailnet and update-helper components and the components.json inventory are not shipped. Their LICENSE, THIRD-PARTY-NOTICES, Rust third-party notices and font licenses remain in place.\nOMP ${inputs.assets.omp.version} is the unmodified official standalone executable from ${inputs.assets.omp.repository} (MIT, LICENSES/OMP-LICENSE.txt); it embeds its own JavaScript runtime.\nNode.js LICENSE contains its third-party notices. npm package licenses remain with every installed package; NPM-PACKAGES.json records exact public registry integrity pins. The native WinHTTP/SSPI helper source and build/import provenance are included. The Kiro HTTP plugin retains its upstream Apache-2.0 license; app/plugin/omp-kiro/BUNDLE-PROJECTION.json records the shipped module closure and manifest changes.\n`,
+    `Git for Windows is redistributed as its complete, unmodified PortableGit distribution; licenses and third-party notices remain under runtime/git. The upstream Git source package is included in LICENSES/sources/${gitSourceName}. Additional bundled MSYS2 component sources/build recipes are available from https://gitforwindows.org/third-party.html and https://github.com/git-for-windows/MINGW-packages . Preserve these notices when redistributing.\nPassession ${daemonPin.version} (Apache-2.0) native daemon and desktop client are the ${passessionBuild} of ${daemonPin.repository} at ${daemonPin.commit}; source is available at ${daemonPin.repository}/tree/${daemonPin.commit}. runtime/passession is the complete daemon component ZIP. runtime/passession-app is the complete app component ZIP with the complete daemon component ZIP at runtime/, the upstream Windows package roots; each tree matches its component-build-*.json file inventory. The tailnet and update-helper components and the components.json inventory are not shipped. Their LICENSE, THIRD-PARTY-NOTICES, Rust third-party notices and font licenses remain in place.\nOMP ${inputs.assets.omp.version} is the unmodified official standalone executable from ${inputs.assets.omp.repository} (MIT, LICENSES/OMP-LICENSE.txt); it embeds its own JavaScript runtime.\nNode.js LICENSE contains its third-party notices. npm package licenses remain with every installed package; NPM-PACKAGES.json records exact public registry integrity pins. The native WinHTTP/SSPI helper source and build/import provenance are included. The Kiro HTTP plugin retains its upstream Apache-2.0 license; app/plugin/omp-kiro/BUNDLE-PROJECTION.json records the shipped module closure and manifest changes.\n`,
   );
   await copyFile(nativeSource, path.join(licenses, "sources/kiro-proxy.cpp"));
   await json(path.join(licenses, "NATIVE-PROXY-BUILD.json"), {
@@ -1077,6 +1123,7 @@ try {
       compression: "deflate level 6",
     },
     inputs: inputs.assets,
+    ...(inputs.passessionSource ? { passessionSource: inputs.passessionSource } : {}),
     npmLockSha256: await digest(path.join(app, "package-lock.json")),
     native: {
       passessionDaemon,
@@ -1168,7 +1215,7 @@ try {
       sourcePayloadGuard: true,
       linksAllowed: false,
       sourceProjection:
-        "Only pinned public release archives and registry packages plus repository payload; no host installations, installer side effects or user configuration copied",
+        "Pinned public sources, archives and registry packages plus repository payload; no host installations, installer side effects or user configuration copied",
     },
     files,
     manifestSelfHash:

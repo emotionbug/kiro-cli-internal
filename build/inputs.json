@@ -2,84 +2,46 @@
   "schemaVersion": 2,
   "sourceDateEpoch": 1794528000,
   "target": "win32-x64",
+  "passessionSource": {
+    "repository": "https://github.com/emotionbug/Passession",
+    "commit": "900d1797537b127228145e72fbb358707615c5fa"
+  },
   "assets": {
-    "passessionDaemon": {
-      "version": "0.13.56",
-      "repository": "https://github.com/emotionbug/Passession",
-      "commit": "7281ec8b38e9e310c0206f344d48003ecb1a4e86",
-      "releaseTag": "v0.13.56",
-      "url": "https://github.com/emotionbug/Passession/releases/download/v0.13.56/Paseo-Component-daemon-0.13.56-windows-x64.zip",
-      "sha256": "0facd35dfbb0305a56973a8edfd24687987694374193d374927c0b12fd7973ac",
-      "size": 70265210,
-      "component": {
-        "id": "daemon",
-        "target": "windows-x64",
-        "inputHash": "4c7673465544d7d64f26b4ac09e27f4ef17bcad7dd6086eec3c4cbed586ee34c",
-        "abiVersion": 1,
-        "requires": {}
-      },
-      "executable": "paseo.exe",
-      "executableSha256": "5fd74583fce99d5a9c14bb68e8dd75ca400220a0ec3e03a33ad4d14a7819d1c6",
-      "checksumSource": "https://github.com/emotionbug/Passession/releases/download/v0.13.56/components-windows-x64.json (sha256 83b8234c6b397de1c99c3cd4aedb228240ce4451b9976a02e5d1dc93e5798031) and provenance-windows-x64.json (sha256 7d52ca6f46460b3e5250d9e80ea474b9580cfcd0ba570a11ca24f3a0ffa5a4e1; .github/workflows/desktop-release.yml run 46753343125), both matching their GitHub release asset digests, plus this ZIP's GitHub release asset digest",
-      "license": "Apache-2.0; LICENSE, THIRD-PARTY-NOTICES.txt, RUST-THIRD-PARTY-NOTICES.{txt,json}, and bundled web UI notices retained in runtime/passession and runtime/passession-app/runtime",
-      "purpose": "Native Rust Passession daemon and paseo CLI: the unmodified official daemon component ZIP, including its bundled web UI, extracted to runtime/passession and, as the desktop client's bundled runtime, to runtime/passession-app/runtime"
-    },
-    "passessionApp": {
-      "version": "0.13.56",
-      "repository": "https://github.com/emotionbug/Passession",
-      "commit": "7281ec8b38e9e310c0206f344d48003ecb1a4e86",
-      "releaseTag": "v0.13.56",
-      "url": "https://github.com/emotionbug/Passession/releases/download/v0.13.56/Paseo-Component-app-0.13.56-windows-x64.zip",
-      "sha256": "2286d66c5e2cb89f2e4f5f37ed0cd515ea24337773605da49f13cce756bf884a",
-      "size": 43960977,
-      "component": {
-        "id": "app",
-        "target": "windows-x64",
-        "inputHash": "695a16f0e66d71c2f7e229604db694c0012c207811ef29353569e10c1aeede95",
-        "abiVersion": 1,
-        "requires": { "daemon": 1, "tailnet": 1, "update-helper": 2 }
-      },
-      "executable": "paseo_sessions.exe",
-      "executableSha256": "2053275d9d4da764a36f327d89aca38f727a3b2d92064398243f223b9f45e692",
-      "checksumSource": "https://github.com/emotionbug/Passession/releases/download/v0.13.56/components-windows-x64.json (sha256 83b8234c6b397de1c99c3cd4aedb228240ce4451b9976a02e5d1dc93e5798031) and provenance-windows-x64.json (sha256 7d52ca6f46460b3e5250d9e80ea474b9580cfcd0ba570a11ca24f3a0ffa5a4e1; .github/workflows/desktop-release.yml run 46753343125), both matching their GitHub release asset digests, plus this ZIP's GitHub release asset digest",
-      "license": "Apache-2.0; LICENSE, THIRD-PARTY-NOTICES.txt and makepad font licenses/notices retained in runtime/passession-app",
-      "purpose": "Native Passession desktop client: the unmodified official app component ZIP extracted to runtime/passession-app with the daemon component at runtime/ (upstream package roots). The tailnet and update-helper components and components.json are not shipped, so the client runs without a component inventory: no in-app updates and no embedded Tailscale"
-    },
     "omp": {
-      "version": "19.4.1",
+      "version": "19.4.2",
       "repository": "https://github.com/can1357/oh-my-pi",
-      "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.4.1/omp-windows-x64.exe",
-      "sha256": "c54735e7c3bfbf6c2c01ffa6a0b3dd41a533b01484b0043a8976e40d98e62fdc",
-      "checksumSource": "https://api.github.com/repos/can1357/oh-my-pi/releases/tags/v19.4.1",
+      "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.4.2/omp-windows-x64.exe",
+      "sha256": "4c5dc899b76f1fa695ae7fc2b6f004176686b8eea30ab4b4c4a6eb544ee61fdb",
+      "checksumSource": "https://api.github.com/repos/can1357/oh-my-pi/releases/tags/v19.4.2",
       "license": "MIT (LICENSES/OMP-LICENSE.txt); standalone executable with its embedded JavaScript runtime",
       "purpose": "Unmodified upstream standalone OMP agent executable; no separate Bun or npm install"
     },
     "ompLicense": {
-      "version": "19.4.1",
-      "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.4.1/LICENSE",
+      "version": "19.4.2",
+      "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.4.2/LICENSE",
       "sha256": "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63",
-      "checksumSource": "https://api.github.com/repos/can1357/oh-my-pi/releases/tags/v19.4.1"
+      "checksumSource": "https://api.github.com/repos/can1357/oh-my-pi/releases/tags/v19.4.2"
     },
     "ompCatalog": {
-      "version": "19.4.1",
-      "url": "https://raw.githubusercontent.com/can1357/oh-my-pi/v19.4.1/packages/catalog/src/models.json",
-      "sha256": "c0d16d7742f9971648b7429de9276948fb9db5cb1a74f88fcab69499fcaff846",
+      "version": "19.4.2",
+      "url": "https://raw.githubusercontent.com/can1357/oh-my-pi/v19.4.2/packages/catalog/src/models.json",
+      "sha256": "57b1026bd01d473d4c09aa5f3c715949aa8298e31db9caebc21d285597ed3f28",
       "buildToolOnly": true,
       "purpose": "Authoritative bundled provider identifiers for the generated Kiro-only OMP configuration"
     },
     "ompProviderRules": {
-      "version": "19.4.1",
-      "url": "https://raw.githubusercontent.com/can1357/oh-my-pi/v19.4.1/packages/catalog/src/compat/rules.json",
-      "sha256": "4428b6c5d25446984c39f5ff9e5b4c3d11c608e4c6ed0d797d67a7206e14ead3",
+      "version": "19.4.2",
+      "url": "https://raw.githubusercontent.com/can1357/oh-my-pi/v19.4.2/packages/catalog/src/compat/rules.json",
+      "sha256": "166254df191d1b1f91111a9a2466c5469d2d12f440af5ea682cc7c9b3f630f24",
       "buildToolOnly": true,
       "purpose": "Complete built-in provider registry, including dynamic-only providers; consumed as JSON, never executed"
     },
     "plugin": {
-      "version": "0.8.1",
+      "version": "0.9.0",
       "repository": "https://github.com/emotionbug/omp-kiro",
-      "commit": "87da56a5d308799fba434c558ff08eef718778f7",
-      "url": "https://codeload.github.com/emotionbug/omp-kiro/tar.gz/87da56a5d308799fba434c558ff08eef718778f7",
-      "sha256": "f05257c6dfe0e10a85a2063dc709a81e747f8235d946017c2324fa3032761879",
+      "commit": "03a36c563b464f3a16e83ecdabf25932125196bb",
+      "url": "https://codeload.github.com/emotionbug/omp-kiro/tar.gz/03a36c563b464f3a16e83ecdabf25932125196bb",
+      "sha256": "5616c7a5aeaf46e6f0814b15287ff1663701eac401ea4bfdbe078c3479fea033",
       "license": "Apache-2.0"
     },
     "node": {
