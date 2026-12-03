@@ -315,7 +315,6 @@ async function qualify() {
     const relocated = path.join(scratch, "portable bundle 한글 spaces");
     // Exercise real relocation rather than a junction that could hide path bugs.
     // No state initialization, authentication, npm, compiler or installer is used.
-    await mkdir(path.join(relocated, "app/lib"), { recursive: true });
     await mkdir(path.join(relocated, "runtime"), { recursive: true });
     for (const directory of ["node", "python", "tools", "git"]) {
       await cp(
@@ -324,7 +323,9 @@ async function qualify() {
         { recursive: true, errorOnExist: true, force: false },
       );
     }
-    await cp(path.join(bundle, "app/lib/state.mjs"), path.join(relocated, "app/lib/state.mjs"));
+    await cp(path.join(bundle, "app/lib"), path.join(relocated, "app/lib"), {
+      recursive: true, errorOnExist: true, force: false,
+    });
     const files = [
       "runtime/node/node.exe",
       manifest.python.executable,
