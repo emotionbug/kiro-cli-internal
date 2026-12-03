@@ -736,7 +736,7 @@ test(
           client_id:'fixture-client', client_secret:'fixture-secret',
           access_token:'expired-access', refresh_token:'original-refresh',
           expires_at:'2020-01-01T00:00:00Z',
-          profile_arn:'arn:aws:codewhisperer:us-east-1:fixture:profile/conversation'
+          profile_arn:'arn:aws:codewhisperer:us-east-1:000000000000:profile/conversation'
         };
         await saveKiroAuth(initial, {authFile});
         const fetchImpl = (url, init) => new Promise((resolve,reject) => {
