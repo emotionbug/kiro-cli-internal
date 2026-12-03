@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { access, lstat, open, rm } from "node:fs/promises";
+import { access, lstat, open, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -25,6 +25,7 @@ import {
   pluginExtension,
   pluginPin,
   pluginRoot,
+  readPortableCatalog,
   runtimeEnv,
   save,
 } from "./state.mjs";
@@ -35,12 +36,13 @@ const usage = `Kiro Internal: offline-installed Passession -> OMP -> Kiro HTTP
 start.cmd                 Start the isolated loopback Passession daemon and its desktop app
 app.cmd                   Open the Passession desktop app for this running private daemon
 setup.cmd                 Set private state, extension consent and daemon password
-auth.cmd login [options]  Managed Google/GitHub/Builder ID/Identity Center login
-auth.cmd profile [--profile ARN|NAME]  Show, or select, this login's Kiro profile
-auth.cmd profiles [--usage]  List this login's Kiro profiles; --usage compares quotas
-auth.cmd status|logout    Local status/logout, no network required
-models.cmd                Refresh account model metadata and this daemon's catalog
-usage.cmd                 Read account quota (not a model generation)
+auth.cmd login [--account NAME] [options]  Sign in to a named account
+auth.cmd accounts [--json]  List local accounts, profiles and model provider IDs
+auth.cmd profile [--account NAME] [--profile ARN|NAME]  Show or select a profile
+auth.cmd profiles [--account NAME] [--usage]  List assigned profiles and optional quotas
+auth.cmd status|logout [--account NAME]  Local status/logout, no network required
+models.cmd [--account NAME] [--profile ARN|NAME]  Refresh model metadata and daemon catalog
+usage.cmd [--account NAME] [--profile ARN|NAME]  Read account quota (not a model generation)
 network.cmd               Show network mode (addresses/secrets are not printed)
 network.cmd --mode direct|system|manual [--proxy URL|--pac PATH_OR_URL] [--ca FILE]
 doctor.cmd [--verify-all]  Verify runtime integrity and private configuration offline
@@ -52,6 +54,23 @@ Common options before --: --data-dir ABSOLUTE_PATH, --accept-plugin-code
 start/setup: --password-stdin, --port NUMBER; start: --no-app
 No runtime downloads. Cloud login/catalog/generation still require allowed HTTPS.
 `;
+const authUsage = `Usage: auth.cmd COMMAND [options]
+
+login                Sign in to a named account
+accounts [--json]    List local accounts, profiles and model provider IDs
+status [--json]      Show local login status
+logout               Remove the named plugin login, not the Kiro CLI login
+import-cli [--database PATH]  Import a social login from the Kiro CLI
+profiles [--usage] [--json]  List assigned profiles and optionally their quotas
+profile [--profile ARN|NAME] [--json]  Show or select a profile
+
+Login: --provider google|github|builder-id|identity-center|api-key
+       --flow device|loopback|manual (the last two are for social login only)
+       --start-url URL --region REGION --profile ARN --timeout SECONDS
+API-key login reads the key from stdin, never from arguments.
+Use --account NAME for login and import-cli (prompted in a terminal, required
+otherwise). Other commands except accounts default to the default account.
+Use --data-dir to select a separate private directory for all of its accounts.`;
 
 export function argumentsFor(argv) {
   const [action = "start", ...input] = argv;
@@ -164,8 +183,8 @@ async function password(state, flags) {
   }
   return hashPassword(value);
 }
-async function child(executable, args, env, { relaySignals = false } = {}) {
-  const processChild = spawn(executable, args, { env, stdio: "inherit", windowsHide: false });
+async function child(executable, args, env, { relaySignals = false, stdout = "inherit" } = {}) {
+  const processChild = spawn(executable, args, { env, stdio: ["inherit", stdout, "inherit"], windowsHide: false });
   const ignore = () => {};
   const stop = () => processChild.kill("SIGTERM");
   // Ctrl+C is delivered to console children by Windows. On POSIX terminals it
@@ -283,7 +302,7 @@ export function privatePaseoArgs(args, home) {
   }
   if (
     ["start", "restart", "onboard"].includes(commands[0]) ||
-    (commands[0] === "daemon" && ["start", "run", "restart", "update"].includes(commands[1]))
+    (commands[0] === "daemon" && ["start", "ensure", "run", "restart", "update"].includes(commands[1]))
   ) {
     throw new Error(
       "Use start.cmd for the owned proxy-backed launcher; use stop.cmd then start.cmd to restart. paseo.cmd cannot create or replace this runtime lifecycle.",
@@ -310,27 +329,35 @@ function alive(pid) {
     return false;
   }
 }
-export function authOperation(args) {
-  const { values, positionals } = parseArgs({
-    args,
-    allowPositionals: true,
-    options: {
-      provider: { type: "string" },
-      flow: { type: "string" },
-      "start-url": { type: "string" },
-      region: { type: "string" },
-      profile: { type: "string" },
-      timeout: { type: "string" },
-      database: { type: "string" },
-      json: { type: "boolean" },
-      usage: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    },
-  });
-  if (values.help || !positionals.length) return "help";
-  const operation = positionals.join(" ");
+function authArguments(args) {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args,
+      allowPositionals: true,
+      options: {
+        provider: { type: "string" },
+        flow: { type: "string" },
+        "start-url": { type: "string" },
+        region: { type: "string" },
+        profile: { type: "string" },
+        timeout: { type: "string" },
+        account: { type: "string" },
+        database: { type: "string" },
+        json: { type: "boolean" },
+        usage: { type: "boolean" },
+        help: { type: "boolean", short: "h" },
+      },
+    });
+  } catch {
+    throw new Error("Invalid authentication options; use auth.cmd --help.");
+  }
+  const { values, positionals } = parsed;
+  const operation = values.help || !positionals.length ? "help" : positionals.join(" ");
   if (
     ![
+      "help",
+      "accounts",
       "login",
       "auth status",
       "auth logout",
@@ -340,14 +367,45 @@ export function authOperation(args) {
     ].includes(operation)
   )
     throw new Error("Unknown authentication command; use auth.cmd --help.");
-  return operation;
+  return { operation, values };
 }
-async function reload(state, env) {
+export function authOperation(args) {
+  return authArguments(args).operation;
+}
+async function authAccount(validate) {
+  if (!process.stdin.isTTY)
+    throw new Error("Each login has an account name. Pass --account NAME when not running in a terminal.");
+  const { text, isCancel } = await import("@clack/prompts");
+  const value = await text({
+    message: 'Account name (use "default" for the legacy store)',
+    validate: (input) => {
+      try {
+        validate(input.trim());
+      } catch (error) {
+        return error.message;
+      }
+    },
+  });
+  if (isCancel(value)) throw new DOMException("Authentication cancelled", "AbortError");
+  return value.trim();
+}
+async function invalidateAccountCatalog(state, account) {
+  const directory = path.join(state.root, "catalogs");
+  // Profile IDs are alphanumeric; account names may contain hyphens.
+  // Match the entire account component, not a prefix of another account.
+  const files = (await readdir(directory)).filter(
+    (name) => /^kiro-(.+)-[a-z0-9]+\.json$/.exec(name)?.[1] === account,
+  ).map((name) => path.join(directory, name));
+  if (account === "default") files.push(path.join(state.root, "models.json"));
+  await Promise.all(files.map((file) => rm(file, { force: true })));
+}
+async function reload(state, env, stdout) {
   if ((await daemonStatus(state)).localDaemon !== "stopped") {
     const code = await child(
       daemonExecutable,
       ["daemon", "reload", "--home", state.home, "--json"],
       nativeEnv(env),
+      { stdout },
     );
     if (code)
       throw new Error(
@@ -355,17 +413,20 @@ async function reload(state, env) {
       );
   }
 }
-async function refreshModels(state, env) {
-  const code = await child(
-    node,
-    [path.join(bundleRoot, "app/lib/action-worker.mjs"), "models"],
-    env,
-    { relaySignals: true },
-  );
+async function reconfigureDaemon(state, env, stdout) {
   if (await json(path.join(state.home, "config.json"))) {
     await configureDaemon(state);
-    await reload(state, env);
+    await reload(state, env, stdout);
   }
+}
+async function refreshModels(state, env, args = [], stdout) {
+  const code = await child(
+    node,
+    [path.join(bundleRoot, "app/lib/action-worker.mjs"), "models", ...args],
+    env,
+    { relaySignals: true, stdout },
+  );
+  await reconfigureDaemon(state, env, stdout);
   return code;
 }
 async function freePort(port) {
@@ -464,8 +525,9 @@ async function start(state, flags) {
       console.log(proxy.diagnostic);
       // Foreground `daemon run` keeps the proxy environment and ties the
       // supervisor to this launcher; the proxy closes only after it exits.
-      const daemon = spawn(daemonExecutable, ["daemon", "run", "--home", state.home], {
-        env: nativeEnv(env),
+      // Keep the listener and browser UI policy pinned across supervisor worker restarts.
+      const daemon = spawn(daemonExecutable, ["daemon", "run", "--home", state.home, "--no-tray"], {
+        env: { ...nativeEnv(env), PASEO_LISTEN: `127.0.0.1:${port}`, PASEO_WEB_ENABLED: "false" },
         stdio: ["ignore", "inherit", "inherit"],
         windowsHide: false,
       });
@@ -551,20 +613,19 @@ async function runningAppPids() {
     ]),
   );
 }
-// The desktop app may only observe this daemon, never start or replace one.
+// Do not let the desktop app automatically start a daemon outside the launcher.
 export function desktopSettings(document) {
   const value = document && typeof document === "object" && !Array.isArray(document) ? document : {};
   const settings = value.settings && typeof value.settings === "object" ? value.settings : {};
+  const daemon = { ...settings.daemon, startDaemonIfNotRunning: false };
+  delete daemon.keepRunningAfterQuit;
+  delete daemon.manageBuiltInDaemon;
   return {
     ...value,
     version: 1,
     settings: {
       ...settings,
-      daemon: {
-        keepRunningAfterQuit: true,
-        ...settings.daemon,
-        manageBuiltInDaemon: false,
-      },
+      daemon,
     },
   };
 }
@@ -681,7 +742,7 @@ async function doctor(state, flags) {
       2,
     ),
   );
-  return child(node, [path.join(pluginRoot, "auth-cli.mjs"), "auth", "status"], runtimeEnv(state), {
+  return child(node, [path.join(pluginRoot, "auth-cli.mjs"), "accounts"], runtimeEnv(state), {
     relaySignals: true,
   });
 }
@@ -729,11 +790,11 @@ export function privateOmpArgs(args) {
   const end = args.indexOf("--");
   if (
     (end === -1 ? args : args.slice(0, end)).some((value) =>
-      /^(?:--extension|-e|--hook|--trusted-extension|--plugin-dir)(?:=|$)/.test(value),
+      /^(?:--extension|-e|--hook|--trusted-extension|--plugin-dir|--config)(?:=|$)/.test(value),
     )
   )
     throw new Error(
-      "omp.cmd loads only the pinned Kiro extension; --extension, -e, --hook, --trusted-extension and --plugin-dir are not accepted.",
+      "omp.cmd loads only the pinned Kiro extension; --extension, -e, --hook, --trusted-extension, --plugin-dir and --config are not accepted.",
     );
   return ["--trusted-extension", pluginExtension, "--config", ompNetworkPolicy, ...args];
 }
@@ -788,11 +849,14 @@ export async function main(argv = process.argv.slice(2)) {
   if (action === "omp") {
     const args = privateOmpArgs(rest);
     await trust(state, flags);
-    if (!(await json(path.join(state.root, "models.json"))))
+    const { targets, offlineFile } = await readPortableCatalog(state);
+    if (!targets.length)
       throw new Error("No account model catalog. Run auth.cmd login, then models.cmd.");
-    return transport(state, (env) =>
-      child(ompExecutable, args, nativeEnv(env), { relaySignals: true }),
-    );
+    return transport(state, (env) => {
+      const options = nativeEnv(env);
+      if (offlineFile) options.OMP_KIRO_MODEL_CATALOG_FILE = offlineFile;
+      return child(ompExecutable, args, options, { relaySignals: true });
+    });
   }
   if (action === "auth") {
     if (rest.some((value) => value === "--auth-file" || value.startsWith("--auth-file=")))
@@ -802,56 +866,70 @@ export async function main(argv = process.argv.slice(2)) {
     let args = ["status", "logout", "import-cli", "profile", "profiles"].includes(rest[0])
       ? ["auth", ...rest]
       : rest;
-    const operation = authOperation(args);
-    if (
-      operation === "auth import-cli" &&
-      !args.some((value) => value === "--database" || value.startsWith("--database="))
-    )
+    const { operation, values } = authArguments(args);
+    if (operation === "help") {
+      console.log(authUsage);
+      return 0;
+    }
+    const signsIn = operation === "login" || operation === "auth import-cli";
+    const replacesLogin = signsIn || operation === "auth logout";
+    let account = values.account ?? "default";
+    let authFile;
+    let readAuthSnapshot;
+    let before;
+    if (replacesLogin) {
+      const load = (file) => import(pathToFileURL(path.join(pluginRoot, "server", file)).href);
+      const [{ kiroAccountAuthFile }, auth] = await Promise.all([load("accounts.mjs"), load("auth.mjs")]);
+      const accountFile = (name) => kiroAccountAuthFile(name, { authFile: state.authFile });
+      if (signsIn && values.account === undefined) {
+        account = await authAccount(accountFile);
+        args = [...args, "--account", account];
+      }
+      authFile = accountFile(account);
+      readAuthSnapshot = auth.readAuthSnapshot;
+      before = await readAuthSnapshot({ authFile });
+    }
+    if (operation === "auth import-cli" && values.database === undefined)
       args = [...args, "--database", path.join(homedir(), ".local/share/kiro-cli/data.sqlite3")];
-    // Without --profile, auth profile only reports the saved selection; auth
-    // profiles lists or compares profiles without choosing one.
-    const changesAccount =
-      ["login", "auth import-cli", "auth logout"].includes(operation) ||
-      (operation === "auth profile" &&
-        args.some((value) => value === "--profile" || value.startsWith("--profile=")));
+    const choosesProfile = operation === "auth profile" && values.profile !== undefined;
+    const listsProfiles = operation === "auth profiles" || operation === "auth profile";
     const perform = async (env) => {
       const code = await child(node, [path.join(pluginRoot, "auth-cli.mjs"), ...args], env, {
         relaySignals: true,
       });
-      if (code || !changesAccount) return code;
-      // Credentials or profile changed successfully. Invalidate the previous
-      // account's metadata before any refresh; a failed request cannot leave it trusted.
+      // Upstream can save a login before profile discovery fails. Invalidate
+      // that account even on a partial sign-in, without touching other stores.
+      if (!(replacesLogin || listsProfiles)) return code;
       try {
-        await rm(path.join(state.root, "models.json"), { force: true });
-        if (await json(path.join(state.home, "config.json"))) {
-          await configureDaemon(state);
-          await reload(state, env);
-        }
-        if (operation !== "auth logout") {
+        if (replacesLogin && (!code || before !== await readAuthSnapshot({ authFile }))) {
+          await invalidateAccountCatalog(state, account);
+          await reconfigureDaemon(state, env, process.stderr);
+        } else if (!code && listsProfiles) await reconfigureDaemon(state, env, process.stderr);
+        if (!code && (signsIn || choosesProfile)) {
+          const metadata = ["--account", account];
+          if (choosesProfile) metadata.push("--profile", values.profile);
           const metadataCode = await (operation === "auth import-cli"
-            ? transport(state, (proxyEnv) => refreshModels(state, proxyEnv))
-            : refreshModels(state, env));
+            ? transport(state, (proxyEnv) => refreshModels(state, proxyEnv, metadata, process.stderr))
+            : refreshModels(state, env, metadata, process.stderr));
           if (metadataCode)
-            console.error(
-              "Authentication succeeded, but account model metadata is unavailable. Run models.cmd; the previous account catalog was removed.",
-            );
+            console.error("Account model metadata could not be refreshed. Run models.cmd --account NAME or select a Kiro profile.");
         }
       } catch (error) {
         console.error(
-          `${operation === "auth logout" ? "Logout" : "Authentication"} succeeded, but the daemon catalog update failed: ${error.message}. Run models.cmd after login, or stop.cmd then start.cmd.`,
+          `Private daemon catalog update failed: ${error.message}. Run models.cmd after login, or stop.cmd then start.cmd.`,
         );
       }
-      return 0;
+      return code;
     };
-    return ["help", "auth status", "auth logout", "auth import-cli"].includes(operation)
+    return ["accounts", "auth status", "auth logout", "auth import-cli"].includes(operation)
       ? perform(runtimeEnv(state))
       : transport(state, perform);
   }
   if (action === "models" || action === "usage")
     return transport(state, (env) =>
       action === "models"
-        ? refreshModels(state, env)
-        : child(node, [path.join(bundleRoot, "app/lib/action-worker.mjs"), "usage"], env, {
+        ? refreshModels(state, env, rest)
+        : child(node, [path.join(bundleRoot, "app/lib/action-worker.mjs"), "usage", ...rest], env, {
             relaySignals: true,
           }),
     );

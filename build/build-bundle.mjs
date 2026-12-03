@@ -580,8 +580,11 @@ async function passessionDaemonIdentity(directory) {
   const descriptor = JSON.parse(
     await readFile(path.join(directory, "desktop-runtime.json"), "utf8"),
   );
-  if (descriptor.executable !== pin.executable || descriptor.cliShimPath !== pin.executable)
-    throw new Error(`Desktop runtime descriptor does not name the daemon: ${identity.root}`);
+  if (
+    descriptor.schemaVersion !== 1 || descriptor.executable !== pin.executable ||
+    descriptor.workingDirectory !== "." || JSON.stringify(descriptor.environment) !== "{}"
+  )
+    throw new Error(`Desktop runtime descriptor differs from the pinned daemon: ${identity.root}`);
   return { ...identity, installationKind: "standalone-archive" };
 }
 // Static ESM import closure from package entries. Relative modules must exist inside the package;
@@ -781,9 +784,11 @@ try {
   const disabledProviders = [...new Set([
     ...ompCatalog.providers.map((row) => row[0]),
     ...Object.keys(ompRules.providers),
+    // Implicit local discovery in OMP's config/model-registry.ts; absent from both JSON registries.
+    "llama.cpp",
   ])].sort();
   if (!disabledProviders.length ||
-      disabledProviders.some((id) => typeof id !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(id) || id === "kiro-http"))
+      disabledProviders.some((id) => typeof id !== "string" || (id !== "llama.cpp" && !/^[a-z0-9][a-z0-9-]*$/.test(id)) || id === "kiro-http"))
     throw new Error("Invalid built-in OMP provider inventory");
   await json(path.join(output, "app/omp-network-policy.json"), {
     disabledProviders,
@@ -837,8 +842,7 @@ try {
     throw new Error("Plugin source version does not match pin");
   if (JSON.stringify(published.omp?.extensions) !== JSON.stringify(["./index.js"]))
     throw new Error("Plugin OMP extension entry changed");
-  // Passession loads native plugins; omp-kiro 0.5 ships no JS Paseo provider.
-  // Ship the static module closure of the OMP extension and the auth CLI.
+  // Passession loads the bundled OMP extension; setup.mjs is not part of this runtime.
   const pluginClosure = await moduleClosure(source, ["index.js", "auth-cli.mjs"]);
   const pluginShipped = (name) =>
     pluginClosure.files.has(name) || /^(?:docs\/|LICENSE$|README\.md$)/.test(name);
@@ -859,7 +863,7 @@ try {
       .map((file) => file.path)
       .filter((name) => !pluginShipped(name)),
     modifications: [
-      "Only the static module closure of the OMP extension (index.js) and auth CLI (auth-cli.mjs), with docs, README and LICENSE, is shipped; setup.mjs, tests and development files are omitted",
+      "Only the module closure of the OMP extension (index.js) and auth CLI (auth-cli.mjs), with docs, README and LICENSE, is shipped; setup.mjs, tests and development files are omitted",
       "package.json: removed scripts, devDependencies and the publish file list; @oh-my-pi/pi-ai remains a host-supplied optional peer",
     ],
     originalPackageManifest: published,

@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export const bundleRoot = path.resolve(fileURLToPath(new URL("../../", import.meta.url)));
 export const pluginRoot = path.join(bundleRoot, "app/plugin/omp-kiro");
 export const pluginExtension = path.join(pluginRoot, "index.js");
-export const pluginPin = "e2dba938acd89c60e5d3f2e269c9047a5a038ddf";
+export const pluginPin = "87da56a5d308799fba434c558ff08eef718778f7";
 export const profileId = "kiro-http";
 export const daemonExecutable = path.join(bundleRoot, "runtime/passession/paseo.exe");
 export const appExecutable = path.join(bundleRoot, "runtime/passession-app/paseo_sessions.exe");
@@ -189,12 +189,27 @@ export async function initialize(dataDir) {
   // Native Passession, OMP and desktop state use new directories. Earlier
   // Node-Paseo homes (paseo/) and native-HTTP plugin history (.local/state) are
   // never opened, migrated or reinterpreted.
-  for (const name of ["passession", "omp", "gui", "proxy"]) {
+  for (const name of ["passession", "omp", "gui", "proxy", "accounts", "catalogs"]) {
     const dir = path.join(root, name);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const info = await lstat(dir);
     if (info.isSymbolicLink() || !info.isDirectory())
       throw new Error(`Private state directory ${name} cannot be a symbolic link or junction.`);
+  }
+  // SQLite and the shared Kiro usage cache must not follow links out of the
+  // private directory, including through a sidecar or an explicitly named store.
+  async function checkAuthFile(file) {
+    const info = await exists(file);
+    if (info && (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1))
+      throw new Error(`Private Kiro auth file must be an unlinked regular file: ${file}`);
+  }
+  const authFile = path.join(root, "auth.sqlite3");
+  for (const suffix of ["", "-journal", "-wal", "-shm"]) await checkAuthFile(authFile + suffix);
+  await checkAuthFile(path.join(root, "usage-cache.json"));
+  const accounts = path.join(root, "accounts");
+  for (const name of await readdir(accounts)) {
+    if (/\.sqlite3(?:-journal|-wal|-shm)?$|^usage-cache\.json$/i.test(name))
+      await checkAuthFile(path.join(accounts, name));
   }
   const configFile = path.join(root, "config.json");
   let config = await json(configFile);
@@ -230,7 +245,7 @@ export async function initialize(dataDir) {
     home: path.join(root, "passession"),
     ompDir: path.join(root, "omp"),
     guiDir: path.join(root, "gui"),
-    authFile: path.join(root, "auth.sqlite3"),
+    authFile,
   };
 }
 // OMP (pi-utils dirs.ts) keeps agent state (agent.db login/settings, models.db,
@@ -258,8 +273,11 @@ export function ompEnvironment(state, home = homedir()) {
   return {
     PI_CONFIG_DIR: ompConfigDir(state, home),
     PI_CODING_AGENT_DIR: path.join(state.ompDir, "agent"),
+    // OMP 19.4.1 resolves Codex's cache namespace even when the provider is
+    // disabled. Use its shipped wire version rather than querying npm at startup.
+    PI_AI_CODEX_CLIENT_VERSION: "0.172.0",
+    OMP_KIRO_TRANSPORT: "http",
     OMP_KIRO_AUTH_FILE: state.authFile,
-    OMP_KIRO_MODEL_CATALOG_FILE: path.join(state.root, "models.json"),
   };
 }
 // The profile directory the child process will see (libuv/Bun os.homedir():
@@ -292,10 +310,12 @@ export function runtimeEnv(state, env = process.env) {
   // PASEO_* includes PASEO_PASSWORD/PASEO_LISTEN/PASEO_HOST: an inherited value
   // would override this daemon's stored password or select another daemon. The
   // private CLI and desktop app authenticate with the home's local credential.
+  // PI_ and OMP_ can override config overlays, paths and proxy routing. Kiro's
+  // API-key env would shadow the account explicitly selected in private state.
   const clean = Object.fromEntries(
     entries.filter(
       ([key]) =>
-        !/^(?:PATH$|NO_PROXY$|PASEO_|PI_CONFIG_DIR$|PI_CODING_AGENT_DIR$|PI_CODING_AGENT_SESSION_DIR$|PI_PROFILE$|PI_COMMAND$|PI_ACP_PI_COMMAND$|OMP_|KIRO_INTERNAL_DATA_DIR$|NODE_OPTIONS$|BUN_OPTIONS$|BUN_BE_BUN$)/i.test(
+        !/^(?:PATH$|NO_PROXY$|PASEO_|PI_|OMP_|KIRO_API_(?:KEY|REGION)$|KIRO_INTERNAL_DATA_DIR$|NODE_OPTIONS$|BUN_OPTIONS$|BUN_BE_BUN$)/i.test(
           key,
         ),
     ),
@@ -327,7 +347,7 @@ export function runtimeEnv(state, env = process.env) {
 // offers Auto, Off unless reasoning is mandatory, then the advertised efforts.
 // A previous row's default thinking choice is kept only while still offered;
 // options disappear when the schema no longer advertises them.
-export function modelRows(catalog, thinkingConfig, previousRows) {
+export function modelRows(catalog, thinkingConfig, previousRows, provider = profileId) {
   if (!Array.isArray(catalog) || !catalog.length)
     throw new Error("No account model metadata. Run auth.cmd login, then models.cmd.");
   const ids = new Set();
@@ -347,7 +367,7 @@ export function modelRows(catalog, thinkingConfig, previousRows) {
       .map((row) => [row.id, row.defaultThinkingOptionId]),
   );
   return catalog.map((model) => {
-    const id = `${profileId}/${model.id}`;
+    const id = `${provider}/${model.id}`;
     const row = {
       id,
       label: typeof model.name === "string" && model.name.trim() ? model.name : model.id,
@@ -376,6 +396,74 @@ const exists = (file) =>
     if (error.code === "ENOENT") return null;
     throw error;
   });
+const loadServer = (file) => import(pathToFileURL(path.join(pluginRoot, "server", file)).href);
+
+// Resolve only routes reported by the private credential stores. A snapshot
+// can describe models, never supply credentials, enable a signed-out account,
+// or cause a request. Upstream verifies its schema, size and account binding.
+export async function readPortableCatalog(state) {
+  const result = { targets: [], pinned: false, offlineFile: undefined };
+  if (!(await exists(state.authFile)) && !(await readdir(path.join(state.root, "accounts"))).length)
+    return result;
+  const [{ listKiroAccounts, kiroAccountTargets, pinnedKiroTargets }, { readKiroAuth }, { readKiroModelCatalog }] =
+    await Promise.all([loadServer("accounts.mjs"), loadServer("auth.mjs"), loadServer("model-catalog.mjs")]);
+  const accounts = await listKiroAccounts({ authFile: state.authFile, useEnv: false });
+  const { targets } = kiroAccountTargets(accounts);
+  result.pinned = pinnedKiroTargets(targets).length > 0;
+  const credentials = new Map();
+  for (const target of targets) {
+    const snapshots = [path.join(state.root, "catalogs", `${target.provider}.json`)];
+    const selected = target.arn === accounts.find((item) => item.name === target.account)?.selectedArn;
+    if (target.account === "default" && selected) {
+      const legacy = path.join(state.root, "models.json");
+      if (result.pinned) snapshots.push(legacy);
+      else snapshots.unshift(legacy);
+    }
+    for (const file of snapshots) {
+      try {
+        if (!(await exists(file))) continue;
+        if (!credentials.has(target.authFile))
+          credentials.set(target.authFile, await readKiroAuth({ authFile: target.authFile, useEnv: false }));
+        const auth = credentials.get(target.authFile);
+        const models = await readKiroModelCatalog(file, { auth: target.arn ? { ...auth, profile_arn: target.arn } : auth });
+        if (models.length) {
+          result.targets.push({ ...target, selected, models });
+          if (!result.pinned && selected) result.offlineFile = file;
+        }
+        break;
+      } catch {
+        console.warn(`Ignoring stale or invalid ${target.provider} metadata; refresh it with models.cmd.`);
+      }
+    }
+  }
+  return result;
+}
+
+async function passessionModels(catalog, previousRows) {
+  if (!catalog.targets.length) return [];
+  const { kiroThinkingConfig } = await loadServer("effort.mjs");
+  if (!catalog.pinned) return modelRows(catalog.targets[0].models, kiroThinkingConfig, previousRows);
+  const rows = [], pooled = new Map();
+  // Prefer a pinned, explicitly selected profile rather than silently routing
+  // a new enterprise session through a different account in the shared pool.
+  const targets = [...catalog.targets].sort((a, b) => Number(b.selected) - Number(a.selected));
+  for (const target of targets) {
+    const group = modelRows(target.models, kiroThinkingConfig, previousRows, target.provider);
+    for (const row of group) {
+      row.label = `${target.label} · ${row.label} (${target.provider})`;
+      if (rows.length) delete row.isDefault;
+    }
+    rows.push(...group);
+    for (const model of target.models) if (!pooled.has(model.id)) pooled.set(model.id, model);
+  }
+  for (const row of modelRows([...pooled.values()], kiroThinkingConfig, previousRows)) {
+    delete row.isDefault;
+    row.label = `Account pool · ${row.label}`;
+    rows.push(row);
+  }
+  return rows;
+}
+
 export async function configureDaemon(state, { passwordHash, port = state.config.port } = {}) {
   const file = path.join(state.home, "config.json");
   const original = await readFile(file, "utf8").catch((error) => {
@@ -383,24 +471,9 @@ export async function configureDaemon(state, { passwordHash, port = state.config
     throw error;
   });
   const previous = original ? JSON.parse(original) : {};
-  const catalogFile = path.join(state.root, "models.json");
+  const catalog = await readPortableCatalog(state);
   const previousProvider = previous.agents?.providers?.[profileId];
-  let models = [];
-  if ((await exists(state.authFile)) && (await exists(catalogFile))) {
-    const load = (file) => import(pathToFileURL(path.join(pluginRoot, "server", file)).href);
-    const [{ readKiroAuth }, { readKiroModelCatalog }, { kiroThinkingConfig }] = await Promise.all([
-      load("auth.mjs"),
-      load("model-catalog.mjs"),
-      load("effort.mjs"),
-    ]);
-    try {
-      const auth = await readKiroAuth({ authFile: state.authFile });
-      const catalog = await readKiroModelCatalog(catalogFile, { auth });
-      if (catalog.length) models = modelRows(catalog, kiroThinkingConfig, previousProvider?.models);
-    } catch {
-      console.warn("Kiro HTTP provider disabled: authenticate and run models.cmd to refresh this account's catalog.");
-    }
-  }
+  const models = await passessionModels(catalog, previousProvider?.models);
   // Keep desired activation separate from catalog gating: an empty model list
   // would make Passession discover OMP models itself, so no catalog disables it.
   const gateFile = path.join(state.root, "passession-profile.json");
@@ -426,19 +499,20 @@ export async function configureDaemon(state, { passwordHash, port = state.config
   providers[profileId] = {
     extends: "omp",
     label: "Kiro HTTP",
-    // --trusted-extension loads exactly this bundled module and disables OMP's
-    // ambient extension/plugin discovery. No npm or network is used to load it.
+    // --trusted-extension loads this exact file without ambient extension or
+    // hook discovery. No npm or network is used to load it.
     command: [ompExecutable, "--trusted-extension", pluginExtension, "--config", ompNetworkPolicy],
     env: {
       ...Object.fromEntries(
         Object.entries(previousProvider?.env ?? {}).filter(
           ([key]) =>
-            !/^(?:OMP_|PI_|PASEO_|HOME$|USERPROFILE$|NODE_OPTIONS$|BUN_|XDG_|HTTPS?_PROXY$|ALL_PROXY$|NO_PROXY$|NODE_EXTRA_CA_CERTS$)/i.test(
+            !/^(?:OMP_|PI_|PASEO_|KIRO_API_(?:KEY|REGION)$|HOME$|USERPROFILE$|NODE_OPTIONS$|BUN_|XDG_|HTTPS?_PROXY$|ALL_PROXY$|NO_PROXY$|NODE_EXTRA_CA_CERTS$)/i.test(
               key,
             ),
         ),
       ),
       ...ompEnvironment(state),
+      ...(catalog.offlineFile ? { OMP_KIRO_MODEL_CATALOG_FILE: catalog.offlineFile } : {}),
     },
     // Compiled OMP plus extension loading can exceed the 20 s default ready
     // wait on a cold Windows start; an explicit user value is retained.
@@ -453,7 +527,13 @@ export async function configureDaemon(state, { passwordHash, port = state.config
   const previousProfile = previous.daemon?.agentProfiles?.find(
     (profile) => profile.id === profileId,
   );
-  const preferred = models.find((model) => model.id === previousProfile?.model) ?? automatic;
+  // When upgrading from a single route, keep its model on the selected
+  // profile. The old kiro-http ID now means a pool, not an account pin.
+  let previousId = previousProfile?.model;
+  if (catalog.pinned && previousId?.startsWith(`${profileId}/`) &&
+      !previousProvider?.models?.some((row) => typeof row?.id === "string" && !row.id.startsWith(`${profileId}/`)))
+    previousId = `${automatic?.id.split("/")[0]}${previousId.slice(profileId.length)}`;
+  const preferred = models.find((model) => model.id === previousId) ?? automatic;
   const profileSettings = { ...previousProfile };
   delete profileSettings.model;
   let requestedCliDefault =
@@ -485,6 +565,7 @@ export async function configureDaemon(state, { passwordHash, port = state.config
       listen: `127.0.0.1:${port}`,
       cors: { allowedOrigins: previous.daemon?.cors?.allowedOrigins ?? [] },
       relay: { ...previous.daemon?.relay, enabled: false },
+      web: { ...previous.daemon?.web, enabled: false },
       auth: { ...previous.daemon?.auth, ...(passwordHash ? { password: passwordHash } : {}) },
       git: { ...previous.daemon?.git, maxProcessConcurrency: 2, maxProcessesPerSecond: 8 },
       agentProfiles: profiles,
