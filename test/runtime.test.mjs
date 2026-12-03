@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { link, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,7 +13,10 @@ const {
   json,
   modelRows,
   ompEnvironment,
+  ompExecutable,
+  ompNetworkPolicy,
   profileId,
+  pluginExtension,
   pluginRoot,
   runtimeEnv,
   save,
@@ -46,7 +49,7 @@ const fixtureAuth = {
   access_token: "runtime-fixture-access",
   refresh_token: "runtime-fixture-refresh",
   expires_at: "2099-01-01T00:00:00.000Z",
-  profile_arn: "arn:aws:codewhisperer:us-east-1:fixture:profile/runtime",
+  profile_arn: "arn:aws:codewhisperer:us-east-1:000000000000:profile/runtime",
 };
 const bundled = { skip: suppliedBundle ? false : "Requires extracted KIRO_TEST_BUNDLE_ROOT" };
 async function catalog(state, models, auth = fixtureAuth) {
@@ -129,7 +132,7 @@ test("root, ancestor and state-subdirectory links cannot redirect private state"
   await assert.rejects(initialize(link), /symbolic link|junction/);
   await assert.rejects(initialize(path.join(link, "child")), /symbolic link|junction/);
   const state = await initialize(path.join(parent, "owned"));
-  for (const name of ["passession", "omp"]) {
+  for (const name of ["passession", "omp", "accounts", "catalogs"]) {
     await rm(path.join(state.root, name), { recursive: true });
     await symlink(
       target,
@@ -141,6 +144,30 @@ test("root, ancestor and state-subdirectory links cannot redirect private state"
     await mkdir(path.join(state.root, name));
   }
   assert.equal(await json(path.join(target, "portable-state.json")), null);
+});
+
+test("private Kiro credentials, SQLite sidecars and usage cache cannot follow external files", async (t) => {
+  const parent = await temporary(t);
+  const state = await initialize(path.join(parent, "state"));
+  const external = path.join(parent, "external");
+  await writeFile(external, "unrelated");
+  for (const relative of [
+    "auth.sqlite3",
+    "auth.sqlite3-shm",
+    "accounts/team.sqlite3",
+    "accounts/team.sqlite3-wal",
+    "accounts/team.sqlite3-journal",
+    "accounts/usage-cache.json",
+    "usage-cache.json",
+  ]) {
+    const target = path.join(state.root, relative);
+    await link(external, target);
+    await assert.rejects(initialize(state.root), /Private Kiro auth file/);
+    await rm(target);
+  }
+  await mkdir(path.join(state.root, "accounts/team.sqlite3"));
+  await assert.rejects(initialize(state.root), /Private Kiro auth file/);
+  assert.equal(await readFile(external, "utf8"), "unrelated");
 });
 
 test("earlier Node-Paseo and native-HTTP session data are never opened or reused", async (t) => {
@@ -174,10 +201,16 @@ test("mixed-case inherited environment cannot escape the private runtime or sele
     paseo_host: "remote",
     PASEO_PASSWORD: "foreign-daemon-password",
     Paseo_Listen: "0.0.0.0:1",
+    paseo_web_enabled: "true",
     Pi_Config_Dir: "foreign",
     pi_coding_agent_dir: "foreign",
+    pi_Config_Files: "foreign-overlay",
+    pi_Natives_Dir: "foreign-native-code",
+    pi_Proxy_Kiro_Http: "http://foreign",
     Omp_Command: "foreign-omp",
     omp_kiro_transport: "acp",
+    KiRo_ApI_KeY: "ksk_foreign",
+    kiro_api_region: "us-east-1",
     node_options: "--require injected",
     BuN_Options: "injected",
     bun_be_bun: "1",
@@ -197,7 +230,7 @@ test("mixed-case inherited environment cannot escape the private runtime or sele
   );
   assert.equal(env.PASEO_HOME, state.home);
   assert.equal(env.OMP_KIRO_AUTH_FILE, state.authFile);
-  assert.equal(env.OMP_KIRO_MODEL_CATALOG_FILE, path.join(state.root, "models.json"));
+  assert.equal(env.OMP_KIRO_MODEL_CATALOG_FILE, undefined, "Only a validated lone default route receives an offline catalog");
   assert.equal(env.omp_kiro_model_catalog_file, undefined);
   assert.equal(env.NODE_OPTIONS, "--max-old-space-size=192");
   assert.equal(env.NODE_EXTRA_CA_CERTS, "enterprise.pem");
@@ -205,9 +238,21 @@ test("mixed-case inherited environment cannot escape the private runtime or sele
   assert.equal(env.USERPROFILE, "caller-windows-home");
   assert.equal(env.PI_CONFIG_DIR, ompEnvironment(state).PI_CONFIG_DIR);
   assert.equal(env.PI_CODING_AGENT_DIR, path.join(state.ompDir, "agent"));
-  for (const key of ["Pi_Config_Dir", "pi_coding_agent_dir", "Omp_Command", "omp_kiro_transport"])
+  for (const key of [
+    "Pi_Config_Dir",
+    "pi_coding_agent_dir",
+    "pi_Config_Files",
+    "pi_Natives_Dir",
+    "pi_Proxy_Kiro_Http",
+    "Omp_Command",
+    "omp_kiro_transport",
+    "KiRo_ApI_KeY",
+    "kiro_api_region",
+    "KIRO_API_KEY",
+    "KIRO_API_REGION",
+  ])
     assert.equal(env[key], undefined);
-  assert.equal(env.OMP_KIRO_TRANSPORT, undefined);
+  assert.equal(env.OMP_KIRO_TRANSPORT, "http");
   assert.equal(env.BuN_Options, undefined);
   assert.equal(env.bun_be_bun, undefined);
 });
@@ -218,8 +263,9 @@ test("OMP state never uses the caller's ~/.omp for descendant, sibling or cross-
   assert.deepEqual(ompEnvironment(inside, home), {
     PI_CONFIG_DIR: path.join("AppData", "Local", "KiroInternal", "omp"),
     PI_CODING_AGENT_DIR: path.join(inside.ompDir, "agent"),
+    PI_AI_CODEX_CLIENT_VERSION: "0.172.0",
+    OMP_KIRO_TRANSPORT: "http",
     OMP_KIRO_AUTH_FILE: inside.authFile,
-    OMP_KIRO_MODEL_CATALOG_FILE: path.join(inside.root, "models.json"),
   });
   // Same drive outside the profile: OMP's path.join(home, PI_CONFIG_DIR) reaches the data dir.
   const sibling = { ...fixtureState(), ompDir: path.join(tmpdir(), "elsewhere", "omp") };
@@ -364,27 +410,44 @@ test("daemon configuration is loopback-only, relay-free and launches only the tr
   assert.equal(config.version, 1);
   assert.equal(config.daemon.listen, "127.0.0.1:19432");
   assert.equal(config.daemon.relay.enabled, false);
+  assert.equal(config.daemon.web.enabled, false);
   assert.deepEqual(config.daemon.cors.allowedOrigins, []);
   assert.equal(config.daemon.auth.password, "$2b$12$" + "a".repeat(53));
   assert.equal(config.features, undefined);
   const provider = config.agents.providers[profileId];
   assert.equal(provider.extends, "omp");
+  assert.deepEqual(provider.command, [
+    ompExecutable,
+    "--trusted-extension",
+    pluginExtension,
+    "--config",
+    ompNetworkPolicy,
+  ]);
   assert.equal(provider.env.PI_CODING_AGENT_DIR, path.join(state.ompDir, "agent"));
   assert.equal(provider.env.PI_CONFIG_DIR, ompEnvironment(state).PI_CONFIG_DIR);
   assert.equal(provider.env.OMP_KIRO_AUTH_FILE, state.authFile);
+  assert.equal(provider.env.OMP_KIRO_TRANSPORT, "http");
   assert.equal(provider.options.rpcTimeoutMs, 120000);
   // A later write keeps the stored hash and an explicit user timeout.
   provider.options.rpcTimeoutMs = 90000;
   provider.env.CUSTOM = "kept";
   provider.env.OMP_KIRO_TRANSPORT = "acp";
   provider.env.HTTPS_PROXY = "http://stale";
+  provider.env.KIRO_API_KEY = "ksk_foreign";
+  provider.env.kiro_api_region = "us-east-1";
+  provider.env.PI_CONFIG_FILES = "foreign-config";
+  config.daemon.web.enabled = true;
   await save(path.join(state.home, "config.json"), config);
   const next = await configureDaemon(state);
   assert.equal(next.daemon.auth.password, "$2b$12$" + "a".repeat(53));
+  assert.equal(next.daemon.web.enabled, false);
   assert.equal(next.agents.providers[profileId].options.rpcTimeoutMs, 90000);
   assert.equal(next.agents.providers[profileId].env.CUSTOM, "kept");
-  assert.equal(next.agents.providers[profileId].env.OMP_KIRO_TRANSPORT, undefined);
+  assert.equal(next.agents.providers[profileId].env.OMP_KIRO_TRANSPORT, "http");
   assert.equal(next.agents.providers[profileId].env.HTTPS_PROXY, undefined);
+  assert.equal(next.agents.providers[profileId].env.KIRO_API_KEY, undefined);
+  assert.equal(next.agents.providers[profileId].env.kiro_api_region, undefined);
+  assert.equal(next.agents.providers[profileId].env.PI_CONFIG_FILES, undefined);
 });
 
 test("Passession restores authenticated activation and preserves explicit user choices", bundled, async (t) => {
@@ -561,6 +624,7 @@ test("wrapper preserves native positional separator and pins all Passession targ
     ["restart"],
     ["onboard"],
     ["daemon", "start"],
+    ["daemon", "ensure"],
     ["daemon", "run"],
     ["daemon", "restart"],
     ["daemon", "update"],
@@ -584,9 +648,13 @@ test("wrapper preserves native positional separator and pins all Passession targ
   }
 });
 
-test("OMP rejects unapproved extension selectors", () => {
-  for (const selector of ["--extension", "-e", "--hook=x", "--trusted-extension", "--plugin-dir"])
+test("OMP pins its extension and config while preserving positional flags", () => {
+  for (const selector of [
+    "--extension", "-e", "--hook=x", "--trusted-extension", "--plugin-dir",
+    "--config", "--config=other-policy",
+  ])
     assert.throws(() => privateOmpArgs([selector, "x"]), /pinned Kiro extension/);
+  assert.deepEqual(privateOmpArgs(["--", "--config=literal"]).slice(-2), ["--", "--config=literal"]);
 });
 
 test("start uses the desktop app unless --no-app and keeps the main Paseo port reserved", async (t) => {
@@ -614,24 +682,24 @@ test("daemon passwords match Passession's bcrypt input limits", () => {
     assert.throws(() => validatePassword(invalid), /password/);
 });
 
-test("desktop app settings never let the app start or replace a daemon", () => {
+test("desktop app settings disable automatic daemon startup", () => {
   assert.deepEqual(desktopSettings(null), {
     version: 1,
-    settings: { daemon: { keepRunningAfterQuit: true, manageBuiltInDaemon: false } },
+    settings: { daemon: { startDaemonIfNotRunning: false } },
   });
   assert.deepEqual(
     desktopSettings({
       version: 1,
       settings: {
         releaseChannel: "beta",
-        daemon: { manageBuiltInDaemon: true, keepRunningAfterQuit: false },
+        daemon: { startDaemonIfNotRunning: true, manageBuiltInDaemon: true, keepRunningAfterQuit: false },
       },
     }),
     {
       version: 1,
       settings: {
         releaseChannel: "beta",
-        daemon: { manageBuiltInDaemon: false, keepRunningAfterQuit: false },
+        daemon: { startDaemonIfNotRunning: false },
       },
     },
   );
@@ -659,6 +727,9 @@ test("auth help cannot masquerade as a successful login or logout and target sto
   assert.equal(authOperation(["auth", "profile", "--json"]), "auth profile");
   assert.equal(authOperation(["auth", "profiles", "--usage", "--json"]), "auth profiles");
   assert.equal(authOperation(["--provider", "google", "login", "--profile", "arn:x"]), "login");
+  assert.equal(authOperation(["accounts", "--json"]), "accounts");
+  assert.equal(authOperation(["login", "--account", "team", "--provider", "api-key"]), "login");
+  assert.equal(authOperation(["auth", "logout", "--account=team"]), "auth logout");
   assert.throws(() => authOperation(["login", "--auth-file=foreign"]));
   assert.throws(() => authOperation(["auth", "logout", "extra"]));
 });

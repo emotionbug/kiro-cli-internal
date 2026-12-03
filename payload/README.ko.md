@@ -1,4 +1,4 @@
-# Passession + OMP + Kiro HTTP 0.6.2 — Windows x64
+# Passession + OMP + Kiro HTTP 0.6.3 — Windows x64
 
 **Passession 네이티브 앱 → OMP → Kiro HTTP → 승인된 프록시/게이트웨이 → Kiro 서비스** 구성입니다. 예전 Paseo 웹 UI와 JavaScript 데몬은 포함하지 않습니다. OMP가 파일·명령·도구 실행과 대화 기록을 담당합니다. Kiro CLI·WezTerm·Electron·별도 브라우저 엔진은 필요하지 않습니다.
 
@@ -6,16 +6,16 @@
 
 | 구성요소 | 고정 버전 |
 |---|---|
-| Passession 앱·Rust 데몬/CLI | 0.13.35 (`43ff7d59a0390427958ac62a97d77cae4e5237aa`) |
-| OMP | 18.22.0 |
-| Kiro HTTP 플러그인 (`omp-kiro`) | 0.5.2 (`e2dba938acd89c60e5d3f2e269c9047a5a038ddf`) |
+| Passession 앱·Rust 데몬/CLI | 0.13.56 (`7281ec8b38e9e310c0206f344d48003ecb1a4e86`) |
+| OMP | 19.4.1 |
+| Kiro HTTP 플러그인 (`omp-kiro`) | 0.8.1 (`87da56a5d308799fba434c558ff08eef718778f7`) |
 | Node.js | 26.13.1 LTS |
 | Python 표준 라이브러리 | 3.15.2 |
 | ripgrep / jq | 15.2.0 / 1.8.2 |
 | 전체 Git for Windows·Git Bash | 2.56.1.windows.1 |
 | 프록시 | 이 저장소의 WinHTTP·SSPI 네이티브 helper |
 
-조회 시점의 최신 안정판을 고정하며 실행 시 자동으로 다른 버전을 다운로드하지 않습니다. omp-kiro는 별도 태그·릴리스가 없어 확인 시점 main의 0.5.2 소스를 커밋 해시로 고정했습니다. 입력 출처·SHA-256·전체 파일 목록은 `bundle-manifest.json`, 라이선스는 `LICENSES/` 및 각 구성요소에 있습니다. 공식 app·daemon component ZIP을 사용하며 in-app update 및 내장 Tailscale은 포함하지 않습니다.
+실행 시 최신 버전을 다운로드하지 않습니다. Passession과 OMP는 공식 안정판, omp-kiro는 별도 태그·릴리스가 없어 확인 시점 `main`의 0.8.1 소스로 고정했습니다. 입력 출처·SHA-256·전체 파일 목록은 `bundle-manifest.json`, 라이선스는 `LICENSES/` 및 각 구성요소에 있습니다. 공식 데몬의 웹 리소스는 원본 그대로 동봉하지만 전용 데몬에서는 웹 UI를 끕니다. in-app update와 내장 Tailscale은 포함하지 않습니다.
 
 OMP에는 `app/omp-network-policy.json`을 적용합니다. 같은 OMP 버전의 공식 정적 카탈로그·동적 제공자 레지스트리에서 기본 제공자 전체를 비활성화하여 Kiro 이외의 모델 목록을 자동 조회하지 않습니다. OMP 시작 시 업데이트 확인·자동 업데이트·marketplace 자동 갱신도 끕니다. 사용자가 직접 실행한 네트워크 도구를 차단하는 방화벽은 아닙니다.
 
@@ -24,7 +24,7 @@ OMP에는 `app/omp-network-policy.json`을 적용합니다. 같은 OMP 버전의
 1. ZIP 전체를 **새 폴더**에 풉니다. 이전 설치 위에 덮어쓰지 마세요. GitHub Source code ZIP은 실행 패키지가 아닙니다.
 2. `setup.cmd`로 동봉 OMP 플러그인의 비샌드박스 실행을 검토·승인하고 개인 데몬 비밀번호를 정합니다.
 3. 회사망에서는 아래 `network.cmd`로 승인된 Windows 시스템/PAC 또는 수동 프록시를 설정합니다.
-4. `auth.cmd login`을 실행합니다. 출력된 공식 device 인증 링크를 승인된 브라우저/기기에서 열어 직접 승인합니다.
+4. `auth.cmd accounts`에서 기존 로그인을 확인하거나 아래 명령으로 새 계정에 로그인합니다. 기업 계정의 device 인증 링크는 직접 열어 승인하세요.
 5. `models.cmd`로 계정 모델 목록을 갱신한 뒤 `start.cmd`를 실행합니다. 실행기 창을 유지하고 Passession 앱에서 **Kiro HTTP** 제공자를 사용합니다.
 6. 종료는 `stop.cmd`입니다. 이 전용 데이터 폴더의 데몬만 종료하며 다른 Passession/Paseo/OMP를 일괄 종료하지 않습니다.
 
@@ -33,26 +33,30 @@ OMP에는 `app/omp-network-policy.json`을 적용합니다. 같은 OMP 버전의
 기본 데몬 주소는 `127.0.0.1:16767`이며 외부 인터페이스에 공개하지 않습니다. 웹 UI를 제공하는 주소가 아닙니다. 다른 데이터 경로는 모든 명령에 동일한 `--data-dir 절대경로`를 지정하세요. 사용자 데이터는 기본 `%LOCALAPPDATA%\KiroInternal`이며 시스템 PATH·프록시·인증서 저장소는 변경하지 않습니다.
 
 ```bat
-auth.cmd login --provider google
-auth.cmd login --provider github
-auth.cmd login --provider builder-id
-auth.cmd login --provider identity-center --start-url https://YOUR-ORGANIZATION.awsapps.com/start --region YOUR-SSO-REGION
-auth.cmd status
-auth.cmd profiles --usage
-auth.cmd profile
-models.cmd
-usage.cmd
+auth.cmd accounts
+auth.cmd login --account work --provider identity-center --start-url https://YOUR-ORGANIZATION.awsapps.com/start --region YOUR-SSO-REGION
+auth.cmd status --account work
+auth.cmd profiles --account work --usage
+auth.cmd profile --account work --profile "실제 프로필 ARN 또는 고유한 이름"
+models.cmd --account work
+usage.cmd --account work
 doctor.cmd --verify-all
 omp.cmd --model kiro-http/auto
 ```
 
-`auto`를 포함한 모델은 실제 계정 목록에 있는 경우에만 사용할 수 있습니다. **Passession의 OMP 제공자와 OMP CLI 모두 `kiro-http/<실제 모델 ID>`를 사용합니다.** `models.cmd`의 계정 스냅샷에는 원본 ID가 저장됩니다. 빈 목록·인증 오류를 임의 모델이나 다른 전송 방식으로 대체하지 않습니다. 로그인 계정이나 Kiro 프로필을 바꾸면 목록을 다시 갱신하세요.
+**한 기업 계정만 사용하려면** `auth.cmd accounts`에 표시되는 `kiro-<계정>-<프로필 ID>/<실제 모델 ID>`를 Passession 또는 OMP에서 선택하세요. `kiro-http/<모델 ID>`는 로그인한 계정·프로필을 함께 쓰는 풀입니다. 현재 경로가 요청을 거부하면 다른 경로를 사용할 수 있어 특정 계정 사용을 보장하지 않습니다. 사용 가능한 경로가 `default` 하나의 한 프로필뿐이면 고정 제공자 없이 `kiro-http`가 그 경로를 사용합니다. `auto`도 실제 계정 목록에 있는 경우에만 선택할 수 있습니다.
 
 모델이 추론 수준을 지원하면 Passession의 모델 설정에 계정 메타데이터가 허용하는 Auto·Off·Low·Medium·High 등의 선택지가 표시됩니다. 추론이 필수인 모델에는 Off를 제공하지 않습니다. `models.cmd` 갱신 시 여전히 지원되는 기존 기본 선택은 보존하고, 더 이상 지원하지 않는 선택은 모델 기본값으로 바꿉니다.
 
-Identity Center 계정의 프로필이 여러 개면 임의로 하나를 선택하지 않습니다. `auth.cmd profiles` 또는 `auth.cmd profiles --usage`로 목록을 확인하고 `auth.cmd profile --profile "실제_프로필_ARN_또는_고유한_이름"`으로 선택합니다. `auth.cmd profile`만 실행하면 현재 선택을 조회합니다. OMP에서도 `/kiro-profiles`, `/kiro-profile`로 조회·변경할 수 있으며 변경 후에는 `models.cmd`로 Passession 모델 목록을 갱신하세요. 인증서·권한·계정 사용량 오류는 무한 재시도로 감추지 않습니다. `usage.cmd`는 계정 할당량이며 세션별 토큰 사용량이 아닙니다.
+**계정과 AWS 프로필은 다릅니다.** `--account work`는 이 PC의 로그인 이름입니다. 기존 0.6.x 로그인은 `default`이며 이름을 바꾸거나 DB를 복사할 필요가 없습니다. `login`·`import-cli`에서 이름을 생략하면 터미널에서는 질문하고 비대화형 실행에는 `--account`가 필요합니다. 같은 이름으로 다시 로그인하면 그 계정의 자격 증명을 바꿉니다.
 
-기존 CLI social 인증은 `auth.cmd import-cli`로 명시적으로 가져올 수 있습니다. 원본 기본 위치는 원래 사용자 홈의 `.local\share\kiro-cli\data.sqlite3`이며 `--database 절대경로`로 변경할 수 있습니다. 원본 DB는 수정하지 않지만 복사한 refresh token의 회전·폐기는 원래 로그인과 공유될 수 있어 독립적인 `auth.cmd login`을 권장합니다.
+프로필이 여러 개라는 메시지는 로그인 실패를 뜻하지 않습니다. 위 `profiles`로 **같은 계정**의 ARN을 확인하고 `profile`로 선택합니다. 풀은 여전히 여러 프로필을 사용할 수 있으므로 생성 요청을 고정하려면 모델 제공자도 고정하세요. 기본 계정 단일 프로필의 모델 목록은 검증된 로컬 스냅샷에서 읽습니다. 이름 있는 계정·여러 프로필의 경우 Passession은 갱신해 둔 목록을 표시하며 OMP의 제공자 탐색에는 Kiro 연결이 필요할 수 있습니다.
+
+로그아웃은 `auth.cmd logout --account work`입니다. `auth.cmd status --account work`로 확인하세요. 다른 로그인이나 브라우저 SSO 쿠키는 삭제하지 않습니다. `--provider google`, `github`, `builder-id`, `api-key`도 지원합니다. API 키는 명령행 옵션으로 전달하지 말고 로그인 입력창 또는 표준 입력에만 입력하세요. 호출 셸의 `KIRO_API_KEY`는 전용 계정을 대신하지 않습니다.
+
+**세션 명령:** `/kiro`는 명령 목록, `/kiro-accounts`는 계정·고정 제공자, `/kiro-status`는 상태를 표시합니다. `/kiro-profile`은 기본 계정 프로필을 다루므로 이름 있는 계정은 `auth.cmd profile --account work`를 사용하세요. 이 버전에는 `/kiro-login`이나 `/kiro-logout`이 없습니다. 로그인 링크·인증 코드·API 키를 채팅에 입력하지 마세요.
+
+기존 CLI social 로그인은 `auth.cmd import-cli --account work`로 명시적으로 가져올 수 있습니다. 원본 기본 위치는 원래 사용자 홈의 `.local\share\kiro-cli\data.sqlite3`이며 `--database 절대경로`로 변경할 수 있습니다. 원본 DB는 수정하지 않지만 refresh token의 회전·폐기가 공유될 수 있어 독립적인 로그인을 권장합니다.
 
 ## 프록시·내부망·TLS
 
