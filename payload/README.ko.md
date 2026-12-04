@@ -1,4 +1,4 @@
-# Passession + OMP + Kiro HTTP 0.7.0 — Windows x64
+# Passession + OMP + Kiro HTTP 0.7.1 — Windows x64
 
 **Passession 네이티브 앱 → OMP → Kiro HTTP → 승인된 프록시/게이트웨이 → Kiro 서비스** 구성입니다. 예전 Paseo 웹 UI와 JavaScript 데몬은 포함하지 않습니다. OMP가 파일·명령·도구 실행과 대화 기록을 담당합니다. Kiro CLI·WezTerm·Electron·별도 브라우저 엔진은 필요하지 않습니다.
 
@@ -8,7 +8,7 @@
 |---|---|
 | Passession 앱·Rust 데몬/CLI | 같은 고정 upstream 소스 커밋에서 빌드 (정확한 버전·커밋은 `bundle-manifest.json`) |
 | OMP | 19.4.2 |
-| `omp-kiro` HTTP 확장 | 0.9.0 |
+| `omp-kiro` HTTP 확장 | 0.9.1 |
 | Node.js | 26.13.1 LTS |
 | Python 표준 라이브러리 | 3.15.2 |
 | ripgrep / jq | 15.2.0 / 1.8.2 |
@@ -25,6 +25,7 @@ OMP에는 `app/omp-network-policy.json`을 적용합니다. 같은 OMP 버전의
 2. `setup.cmd`로 동봉 OMP 플러그인의 비샌드박스 실행을 검토·승인하고 개인 데몬 비밀번호를 정합니다.
 3. 회사망에서는 아래 `network.cmd`로 승인된 Windows 시스템/PAC 또는 수동 프록시를 설정합니다.
 4. `start.cmd`로 Passession을 엽니다. 실행기 창을 유지하세요. 이 전용 데몬에 연결된 앱의 설정에서 **Kiro HTTP** 제공자의 로그인 설정을 엽니다. 모델을 선택하거나 대화를 만들기 전에도 사용할 수 있습니다. 표시되는 기업 인증 링크를 직접 열어 승인하세요.
+   회사 SSO를 사용하면 계정 이름, AWS 액세스 포털 시작 주소, IAM Identity Center가 설정된 리전을 눈으로 확인하며 입력할 수 있습니다. 리전은 모델 리전과 다를 수 있습니다. 브라우저에서 복사한 포털 홈 주소가 `/start/#/`로 끝나도 됩니다.
 5. 로그인 후 **Kiro HTTP** 모델 목록을 갱신하고 실제 계정 모델을 선택합니다. 시작과 일반 목록 보기에서 외부 모델을 요청하지 않습니다.
 6. 종료는 `stop.cmd`입니다. 이 전용 데이터 폴더의 데몬만 종료하며 다른 Passession/Paseo/OMP를 일괄 종료하지 않습니다.
 

@@ -195,7 +195,7 @@ async function qualify() {
       const hello = await expect(({ type, payload }) => type === "status" && payload?.status === "server_info", () =>
         send({
           type: "hello", protocolVersion: 1, clientType, clientId: "portable-windows-fixture",
-          capabilities: { all_providers: true },
+          capabilities: { all_providers: true, ...(clientType === "mobile" && { provider_setup_ui_v2: true }) },
           auth: { kind: "localCredential", token },
         }));
       if (clientType === "mobile") assert.equal(hello.capabilities?.provider_setup, true);
@@ -420,6 +420,7 @@ async function qualify() {
         return state.step !== null;
       }, "Private login account-name prompt");
       assert.equal(state.step.kind, "input");
+      assert.equal(state.step.masked, false);
       assert.ok(!(await setup("cancel", { setupId })).error, "Provider setup cancellation failed");
     }, "mobile"); // Model the direct authenticated app connection, not the administrative CLI.
     assert.equal(proxyConnects, 0, "Signed-out startup/setup contacted upstream");
@@ -449,6 +450,60 @@ async function qualify() {
     report.phase = "named Identity Center device login and logout";
     await enterprise.exercise((args) => checked(cmd("auth", args), `Enterprise ${args[0]}`));
     report.identityCenter = { pendingThenApproved: true, explicitProfileSelected: true, scopedLogout: true, defaultLoginPreserved: true };
+    report.phase = "owner Settings OIDC recovery and login through to model selection";
+    await start();
+    await withPrivateDaemon(port, async (request) => {
+      const setup = (operation, fields = {}) => request("provider_setup_request", { provider: "kiro-http", operation, ...fields });
+      async function signIn(expectRejection) {
+        const { setupId, error } = await setup("start");
+        assert.ok(setupId && !error);
+        let previous;
+        async function next(kind, value) {
+          let step;
+          await until(async () => {
+            const state = await setup("poll", { setupId });
+            assert.ok(!state.error);
+            step = state.step;
+            return step && step.id !== previous;
+          }, `Settings sign-in: ${kind}`, 30000);
+          assert.equal(step.kind, kind);
+          previous = step.id;
+          if (kind === "input") assert.equal(step.masked, false);
+          if (value !== undefined) {
+            if (kind === "select") assert.ok(step.options.some((o) => o.value === value));
+            assert.ok(!(await setup("answer", { setupId, stepId: step.id, value })).error);
+          }
+          return step;
+        }
+        await next("input", "ui-office");
+        await next("select", "identity-center");
+        await next("input", `${enterprise.portal}/#/`);
+        await next("input", enterprise.region);
+        await next("select", "continue");
+        if (expectRejection) {
+          assert.equal((await next("error")).reason, "oidc_registration");
+          assert.equal((await privateStatus("ui-office")).loggedIn, false);
+          return;
+        }
+        const verify = await next("verify");
+        assert.equal(verify.url, enterprise.verificationUri);
+        assert.equal(verify.code, enterprise.userCode);
+        await next("select", enterprise.selectedArn);
+        const done = await next("done");
+        assert.ok(!done.refreshNeeded && !done.reason, "Expected usable models after sign-in");
+      }
+      enterprise.rejectNextRegistration();
+      await signIn(true);
+      await signIn(false);
+      assert.equal((await privateStatus("ui-office")).loggedIn, true);
+      const ack = await request("refresh_providers_snapshot_request", { cwd: workspace, providers: ["kiro-http"] });
+      assert.equal(ack.acknowledged, true);
+      const models = await request("list_provider_models_request", { provider: "kiro-http", cwd: workspace });
+      assert.ok(!models.error && models.models.some((m) => m.id.endsWith("/office-catalog-model")));
+    }, "mobile");
+    await stop();
+    await checked(cmd("auth", ["logout", "--account", "ui-office"]), "Settings fixture account logout");
+    Object.assign(report.providerSetup, { ordinaryInputsVisible: true, oidcRegistrationFailureIdentified: true, settingsLoginModelVisible: true });
     const listing = JSON.parse(await checked(cmd("models", ["--account", "default", "--json"]), "Default account catalog"));
     assert.equal(listing.account, "default");
     assert.deepEqual(listing.providers.map(({ provider }) => provider), ["kiro-http"]);

@@ -12,8 +12,12 @@ export function identityCenterFixture() {
   const token = randomBytes(32).toString("hex");
   const profiles = ["finance", "engineering"].map((name) => ({ profileName: name, arn: `arn:aws:codewhisperer:us-east-1:000000000001:profile/${name}` }));
   const requests = [];
+  let rejectRegistration = false;
+  let polls = 0;
   return {
     host,
+    portal, region, verificationUri, userCode, selectedArn: profiles[1].arn,
+    rejectNextRegistration() { rejectRegistration = true; },
     handle(destination, request, body, response) {
       const send = (data, status = 200) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
       if (destination === host) {
@@ -21,14 +25,20 @@ export function identityCenterFixture() {
         requests.push(request.url);
         if (request.url === "/client/register") {
           assert.equal(body.clientType, "public");
+          if (rejectRegistration) {
+            rejectRegistration = false;
+            send({ error: "invalid_client" }, 400);
+            return true;
+          }
           send(client);
         } else if (request.url === "/device_authorization") {
           assert.deepEqual(body, { ...client, startUrl: portal });
+          polls = 0;
           send({ deviceCode, userCode, verificationUri, interval: 1, expiresIn: 60 });
         } else {
           assert.equal(request.url, "/token");
           assert.deepEqual(body, { ...client, deviceCode, grantType: "urn:ietf:params:oauth:grant-type:device_code" });
-          if (requests.filter((p) => p === "/token").length === 1) send({ error: "authorization_pending" }, 400);
+          if (++polls === 1) send({ error: "authorization_pending" }, 400);
           else send({ accessToken: token, refreshToken: randomBytes(32).toString("hex"), expiresIn: 3600 });
         }
       } else if (request.headers.authorization === `Bearer ${token}`) {

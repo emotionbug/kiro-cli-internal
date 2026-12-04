@@ -6,13 +6,13 @@ Windows x64용 오프라인 설치 패키지입니다. **Passession 네이티브
 
 > 설치·기동에는 외부 다운로드가 없습니다. 로그인·목록 갱신·사용량·검색·추론에는 승인된 HTTPS 연결이 필요합니다. 완전 망 분리에서는 Kiro 클라우드를 사용할 수 없습니다. 실행 시 구성요소를 내려받거나 업데이트하지 않습니다.
 
-## 0.7.0 패키지 구성
+## 0.7.1 패키지 구성
 
 | 구성요소 | 버전·출처 |
 |---|---|
 | Passession 네이티브 앱·데몬 | [`build/inputs.json`](build/inputs.json)의 동일 upstream 커밋에서 빌드 |
 | OMP standalone | [19.4.2](https://github.com/can1357/oh-my-pi/releases/tag/v19.4.2) |
-| `omp-kiro` HTTP 확장 | 0.9.0, 고정 소스 커밋은 [`build/inputs.json`](build/inputs.json) |
+| `omp-kiro` HTTP 확장 | 0.9.1, 고정 소스 커밋은 [`build/inputs.json`](build/inputs.json) |
 | Node.js LTS | 26.13.1 |
 | Python 표준 라이브러리 | 3.15.2 |
 | ripgrep / jq | 15.2.0 / 1.8.2 |
@@ -25,7 +25,7 @@ Windows x64용 오프라인 설치 패키지입니다. **Passession 네이티브
 
 ## 실행
 
-1. 빌드된 `kiro-passession-omp-http-0.7.0-windows-x64.zip`을 **새 폴더**에 풉니다. GitHub Source code ZIP은 실행 패키지가 아닙니다.
+1. 빌드된 `kiro-passession-omp-http-0.7.1-windows-x64.zip`을 **새 폴더**에 풉니다. GitHub Source code ZIP은 실행 패키지가 아닙니다.
 2. `setup.cmd`에서 비샌드박스 플러그인 실행을 검토·승인하고 개인 데몬 비밀번호를 정합니다.
 3. 필요한 경우 `network.cmd --mode system --ca C:\ApprovedConfig\company-root.pem` 등으로 승인된 네트워크를 설정합니다.
 4. `start.cmd`로 전용 데몬과 Passession 앱을 실행합니다. 실행기 창을 열어 두고, 이 전용 데몬에 연결된 앱의 설정에서 **Kiro HTTP** 제공자의 로그인 설정을 시작합니다. 아직 모델이나 세션이 없어도 로그인할 수 있습니다.
@@ -66,9 +66,9 @@ Python(`python`·`python3`)·rg·jq·전체 Git Bash를 런처의 자식 PATH에
 표준 빌드는 Windows x64 MSVC Developer Command 환경과 고정된 Passession 빌드 인계를 사용합니다. upstream xtask로 Linux에서 웹 구성요소 및 Windows 교차 컴파일 인계를 만들고 Windows에서 네이티브 최종화 후 조립합니다. 정확한 도구와 단계는 [Windows 워크플로](.github/workflows/portable-windows.yml)에 있습니다. Windows에서 직접 조립할 때 `PASSESSION_BUILD_HANDOFF`는 `component-plan.json`과 `handoff-windows-x64`가 들어 있는 절대 경로여야 합니다. 이미 검증된 동일 소스의 구성요소를 다시 사용하려면 `--component-inputs <절대 JSON 경로>`에 `passessionDaemon`과 `passessionApp` 핀을 제공하고 `--cache`에 해당 ZIP을 `<이름>-<SHA-256>.zip`으로 둡니다. 빌드에는 네트워크와 빌드 도구가 필요하지만 사용자 PC의 실행에는 필요하지 않습니다.
 
 ```powershell
-node build/build-bundle.mjs --output C:\Build\kiro-passession-omp-http-0.7.0-windows-x64 --cache C:\Build\download-cache
-node test/windows-utilities.mjs C:\Build\kiro-passession-omp-http-0.7.0-windows-x64 C:\Build\qualification
-node test/windows-smoke.mjs C:\Build\kiro-passession-omp-http-0.7.0-windows-x64 C:\Build\qualification
+node build/build-bundle.mjs --output C:\Build\kiro-passession-omp-http-0.7.1-windows-x64 --cache C:\Build\download-cache
+node test/windows-utilities.mjs C:\Build\kiro-passession-omp-http-0.7.1-windows-x64 C:\Build\qualification
+node test/windows-smoke.mjs C:\Build\kiro-passession-omp-http-0.7.1-windows-x64 C:\Build\qualification
 ```
 
 [Windows 워크플로](.github/workflows/portable-windows.yml)는 조립과 해당 ZIP의 검증을 분리합니다. 테스트용 HTTPS 서버와 실제 Passession·OMP를 사용하여 로그인 전 설정 열기, 자동 외부 모델 조회 방지, 명시적 모델 갱신, OMP 명령 등록, 모델 고정·파일 쓰기·검색·정밀 사용량·HTTP 오류 복구·대화 재개·전용 종료를 확인합니다. 별도 유틸리티 검사는 재배치된 한글 경로의 Python SQLite → rg → jq 결과와 전체 Git Bash를 확인합니다.

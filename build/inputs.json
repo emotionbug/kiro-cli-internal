@@ -4,7 +4,7 @@
   "target": "win32-x64",
   "passessionSource": {
     "repository": "https://github.com/emotionbug/Passession",
-    "commit": "900d1797537b127228145e72fbb358707615c5fa"
+    "commit": "b692a26cfb9f9e9eb0a841a8ec8940998dda0ac5"
   },
   "assets": {
     "omp": {
@@ -37,11 +37,11 @@
       "purpose": "Complete built-in provider registry, including dynamic-only providers; consumed as JSON, never executed"
     },
     "plugin": {
-      "version": "0.9.0",
+      "version": "0.9.1",
       "repository": "https://github.com/emotionbug/omp-kiro",
-      "commit": "03a36c563b464f3a16e83ecdabf25932125196bb",
-      "url": "https://codeload.github.com/emotionbug/omp-kiro/tar.gz/03a36c563b464f3a16e83ecdabf25932125196bb",
-      "sha256": "5616c7a5aeaf46e6f0814b15287ff1663701eac401ea4bfdbe078c3479fea033",
+      "commit": "a061789572bc183e29d110f5950982c2a01706de",
+      "url": "https://codeload.github.com/emotionbug/omp-kiro/tar.gz/a061789572bc183e29d110f5950982c2a01706de",
+      "sha256": "1991f26cdb06b134a2bf3458f74ebd503c227c7eed71e2d71c628e9fbb416804",
       "license": "Apache-2.0"
     },
     "node": {
