@@ -36,6 +36,8 @@ Windows x64용 오프라인 설치 패키지입니다. **Passession 네이티브
 
 `omp.cmd`의 `/kiro-login`은 OMP의 자체 입력창에서 로그인하고 `/kiro-models`는 라이브 목록을 갱신합니다. `auth.cmd login`은 CLI 복구 경로입니다. `models.cmd --account work [--profile ARN]`은 그 계정의 모델을 실제로 조회하여 확장 캐시에 반영합니다. Passession 설정을 다시 쓰거나 데몬을 재시작하지 않습니다. 열린 Passession에서 갱신할 때는 제공자의 모델 갱신 동작을 사용하세요.
 
+계정을 추가한 뒤 기존 대화에서 모델을 바꿀 때는 **Kiro HTTP → 모델 새로고침** 후 `kiro-<계정>-<프로필 ID>/…` 행을 선택하세요. 이 소스로 빌드한 번들은 열린 대화의 OMP에도 저장된 목록을 반영합니다. 기존 0.7.0·0.7.1 ZIP에서 선택이 그대로라면 새 대화에서 해당 행을 고르세요. 같은 이름의 `kiro-http/…` 행은 특정 계정에 고정되지 않습니다.
+
 전용 데몬은 기본 `127.0.0.1:16767`만 사용합니다. 웹 UI 주소가 아니며 공개 인터페이스로 노출하지 않습니다. 모든 명령에 동일한 `--data-dir 절대경로`를 지정하여 기본 `%LOCALAPPDATA%\KiroInternal` 대신 별도 사용자 데이터를 사용할 수 있습니다. 원래 HOME/USERPROFILE·Git/SSH 설정은 유지하고 시스템 PATH·프록시·인증서 저장소는 변경하지 않습니다.
 
 **상세 실행·인증·Identity Center 프로필·프록시·모드·유틸리티 설명은 [동봉 사용자 안내](payload/README.ko.md)**에 있습니다. 개인정보 취급 범위는 [PRIVACY.md](PRIVACY.md)를 참조하세요.

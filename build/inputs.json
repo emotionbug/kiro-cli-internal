@@ -4,7 +4,7 @@
   "target": "win32-x64",
   "passessionSource": {
     "repository": "https://github.com/emotionbug/Passession",
-    "commit": "b692a26cfb9f9e9eb0a841a8ec8940998dda0ac5"
+    "commit": "038f9c06a7a05cf9ec25e2202ea6735c84d32eef"
   },
   "assets": {
     "omp": {
@@ -39,9 +39,9 @@
     "plugin": {
       "version": "0.9.1",
       "repository": "https://github.com/emotionbug/omp-kiro",
-      "commit": "a061789572bc183e29d110f5950982c2a01706de",
-      "url": "https://codeload.github.com/emotionbug/omp-kiro/tar.gz/a061789572bc183e29d110f5950982c2a01706de",
-      "sha256": "1991f26cdb06b134a2bf3458f74ebd503c227c7eed71e2d71c628e9fbb416804",
+      "commit": "756f2ff77cd2ee83f4d7cdd110605915ce9a8b94",
+      "url": "https://codeload.github.com/emotionbug/omp-kiro/tar.gz/756f2ff77cd2ee83f4d7cdd110605915ce9a8b94",
+      "sha256": "5e0368bed657461540f45a616c785e2a261a7a05a13f1bbc8cd6fd195fc91a2b",
       "license": "Apache-2.0"
     },
     "node": {
