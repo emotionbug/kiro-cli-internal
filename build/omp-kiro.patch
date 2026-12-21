@@ -1,0 +1,365 @@
+diff --git a/index.js b/index.js
+--- a/index.js
++++ b/index.js
+@@ -453,8 +453,8 @@
+     throw new Error("Single-account snapshots are unsupported. Unset OMP_KIRO_MODEL_CATALOG_FILE and use OMP_KIRO_DISCOVERY=manual.");
+   if (!manualDiscovery) registerProvider({ fetchDynamicModels: poolModels });
+   await syncPinnedProviders(undefined, undefined, !manualDiscovery);
+-  const catalogCommand = process.env.PASEO_OMP_CATALOG_COMMAND;
+-  if (manualDiscovery && /^paseo-catalog-[a-f0-9]{32}$/.test(catalogCommand)) {
++  const catalogCommand = process.env.PSESS_OMP_CATALOG_COMMAND;
++  if (manualDiscovery && /^psess-catalog-[a-f0-9]{32}$/.test(catalogCommand)) {
+     pi.on("session_start", (_event, ctx) => {
+       if (ctx.mode !== "rpc" || !ctx.hasUI) return;
+       pi.registerCommand(catalogCommand, {
+@@ -476,7 +476,7 @@
+               }
+             } catch { /* Keep the original model-not-found error. */ }
+           }
+-          ctx.ui.notify("PASEO_COMMAND_RESULT " + JSON.stringify({ requestId, result: { refreshed } }), "info");
++          ctx.ui.notify("PSESS_COMMAND_RESULT " + JSON.stringify({ requestId, result: { refreshed } }), "info");
+         },
+       });
+     });
+diff --git a/server/accounts.mjs b/server/accounts.mjs
+--- a/server/accounts.mjs
++++ b/server/accounts.mjs
+@@ -33,7 +33,7 @@
+ 
+ /**
+  * Usable HTTP routes and rejected provider IDs, grouped by account and unique
+- * ARN. Only a complete listing establishes which OAuth profiles are assigned.
++ * ARN. Online discovery may publish profiles from fully listed regions only.
+  */
+ export function kiroAccountTargets(accounts) {
+   const targets = [];
+diff --git a/server/auth.mjs b/server/auth.mjs
+--- a/server/auth.mjs
++++ b/server/auth.mjs
+@@ -396,7 +396,7 @@
+   return credentialStatus(credential, authFile, now);
+ }
+ 
+-/** Read every login and its complete profile list in one SQLite snapshot. */
++/** Read every login and its verified profile routes in one SQLite snapshot. */
+ export async function listKiroAccounts({
+   authFile = authFilePath(), now = Date.now, env = process.env, useEnv = authFile === authFilePath(), signal,
+ } = {}) {
+@@ -459,36 +459,42 @@
+     return null;
+   }
+   if (
+-    value?.version !== 1 || typeof value.fetchedAt !== "string" || !Array.isArray(value.profiles) ||
++    (value?.version !== 1 && value?.version !== 2) || typeof value.fetchedAt !== "string" || !Array.isArray(value.profiles) ||
+     !value.profiles.every((profile) =>
+       typeof profile?.name === "string" && parseKiroProfileArn(profile.arn))
+   )
+     return null;
+   return {
+     fetchedAt: value.fetchedAt,
++    complete: value.version === 1,
+     profiles: value.profiles.map((profile) => profileRecord(profile.arn, profile.name)),
+   };
+ }
+ 
+-function profileCatalogValue(profiles) {
++function profileCatalogValue(profiles, complete = true) {
++  // A regional snapshot must be a cache miss to older clients, never a full listing.
+   return JSON.stringify({
+-    version: 1,
++    version: complete ? 1 : 2,
+     fetchedAt: new Date().toISOString(),
+     profiles: profiles.map(({ arn, name }) => ({ arn, name })),
+   });
+ }
+ 
+ /** Save a listed catalog only while the login that listed it is still the store's active login. */
+-export async function saveProfileCatalog(profiles, { authFile = authFilePath(), account = DEFAULT_ACCOUNT, credential, signal } = {}) {
++export async function saveProfileCatalog(profiles, { authFile = authFilePath(), account = DEFAULT_ACCOUNT, credential, signal, complete = true } = {}) {
+   signal?.throwIfAborted();
+   validateKiroAccount(account);
+-  const value = profileCatalogValue(profiles);
++  const value = profileCatalogValue(profiles, complete);
++  // Never downgrade a full listing, including one published by a concurrent refresh.
++  const previous = complete ? null : readRow(PROFILES, { authFile, account, signal });
++  if (previous && parseProfileCatalog(previous)?.complete) return false;
+   const db = accountStore(authFile, true);
+   try {
+     const result = db.prepare(`INSERT INTO credentials (account, id, value)
+       SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM credentials WHERE account = ? AND id = ? AND value = ?)
+-      ON CONFLICT(account, id) DO UPDATE SET value = excluded.value`
+-    ).run(account, PROFILES, value, account, ACTIVE, JSON.stringify(credential));
++      ON CONFLICT(account, id) DO UPDATE SET value = excluded.value
++      WHERE ? OR credentials.value = ?
++    `).run(account, PROFILES, value, account, ACTIVE, JSON.stringify(credential), complete ? 1 : 0, previous);
+     return Number(result.changes) === 1;
+   } finally {
+     db.close();
+@@ -500,19 +506,20 @@
+ }
+ 
+ export async function queryKiroProfiles(credential, {
+-  signal, fetchImpl = defaultFetch, retry,
++  signal, fetchImpl = defaultFetch, retry, discovery,
+ } = {}) {
+   signal?.throwIfAborted();
+   if (credential.disabled) throw disabledCredential();
+   if (credential.kind === "api-key")
+     throw new KiroAuthError("Kiro API keys do not use profiles.");
+   validateRoute(credential);
+-  const catalogs = await Promise.allSettled(kiroProfileRegions(credential).map(async (region) => {
++  const regions = kiroProfileRegions(credential);
++  const catalogs = await Promise.allSettled(regions.map(async (region) => {
+     const profiles = [];
+     const seenTokens = new Set();
+     let nextToken;
+     do {
+-      const timeout = AbortSignal.timeout(MANAGEMENT_TIMEOUT_MS);
++      const timeout = discovery?.deadline ?? AbortSignal.timeout(MANAGEMENT_TIMEOUT_MS);
+       const data = await fetchWithRetry(fetchImpl, `https://management.${region}.kiro.dev/`, {
+         method: "POST",
+         redirect: "error",
+@@ -524,13 +531,13 @@
+         async consume(response) {
+           if (!response.ok) {
+             await response.body?.cancel();
+-            throw new KiroAuthError(`Kiro profile lookup failed (HTTP ${response.status}).`);
++            throw Object.assign(new KiroAuthError(`Kiro profile lookup failed (HTTP ${response.status}).`), { status: response.status });
+           }
+           return response.json();
+         },
+       });
+       if (!Array.isArray(data?.profiles))
+-        throw new KiroAuthError("Kiro returned an invalid profile catalog.");
++        throw new KiroAuthError("Kiro returned an invalid profile catalog.", "invalid_catalog");
+       for (const profile of data.profiles) {
+         const parsed = profileArnFor(credential, profile?.arn, false);
+         profiles.push(profileRecord(profile.arn,
+@@ -539,7 +546,7 @@
+       nextToken = data.nextToken;
+       if (nextToken) {
+         if (typeof nextToken !== "string" || seenTokens.has(nextToken))
+-          throw new KiroAuthError("Kiro returned an invalid profile pagination token.");
++          throw new KiroAuthError("Kiro returned an invalid profile pagination token.", "invalid_pagination");
+         seenTokens.add(nextToken);
+       }
+     } while (nextToken);
+@@ -547,13 +554,18 @@
+   }));
+   signal?.throwIfAborted();
+   const profiles = new Map();
+-  for (const catalog of catalogs) {
+-    if (catalog.status !== "fulfilled") continue;
++  const failure = catalogs.find(({ status }) => status === "rejected");
++  for (const [index, catalog] of catalogs.entries()) {
++    if (catalog.status === "rejected") {
++      discovery?.onFailure(regions[index], catalog.reason);
++      continue;
++    }
+     for (const profile of catalog.value) {
++      // Only a region that returned every page may authorize its own routes.
++      if (discovery && failure && profile.region !== regions[index]) continue;
+       if (!profiles.has(profile.arn)) profiles.set(profile.arn, profile);
+     }
+   }
+-  const failure = catalogs.find(({ status }) => status === "rejected");
+   if (failure && catalogs.every(({ status }) => status === "rejected")) throw failure.reason;
+   return { profiles: [...profiles.values()], complete: !failure };
+ }
+diff --git a/server/catalog-refresh.mjs b/server/catalog-refresh.mjs
+--- a/server/catalog-refresh.mjs
++++ b/server/catalog-refresh.mjs
+@@ -4,7 +4,22 @@
+ import { discoverHttpModels } from "./http.mjs";
+ import { kiroModelLabel } from "./model-catalog.mjs";
+ import { listKiroProfiles } from "./profiles.mjs";
++import { isTlsError, isTransientNetworkError } from "./network.mjs";
+ 
++// Never print a response body, request headers, arbitrary exception text or URLs.
++function failureReason(error) {
++  if (Number.isInteger(error?.status) && error.status >= 100 && error.status <= 599) return `HTTP ${error.status}`;
++  if (error?.name === "TimeoutError" || error?.name === "AbortError") return "timeout";
++  if (isTlsError(error)) return "TLS verification failed";
++  if (isTransientNetworkError(error)) return "network error";
++  if (error instanceof SyntaxError) return "invalid JSON";
++  if (error?.code === "invalid_catalog") return "invalid profile response";
++  if (error?.code === "invalid_pagination") return "invalid pagination";
++  if (["invalid_credential", "invalid_region", "login_expired", "registration_expired", "missing_refresh_state"].includes(error?.code))
++    return "sign in again";
++  return "lookup failed";
++}
++
+ function routeOptions(target, signal, useEnv) {
+   return { authFile: target.authFile, account: target.account, profileArn: target.arn ?? undefined, useEnv, signal };
+ }
+@@ -65,17 +80,36 @@
+ export async function syncKiroProfiles({ authFile = authFilePath(), account, signal } = {}) {
+   const accounts = await listKiroAccounts({ authFile, signal });
+   const missing = accounts.filter((entry) => (account === undefined || entry.name === account) &&
+-    entry.status?.loggedIn && !entry.status.disabled && entry.status.kind !== "api-key" && !entry.catalog);
++    entry.status?.loggedIn && !entry.status.disabled && entry.status.kind !== "api-key" && !entry.catalog?.complete);
+   if (!missing.length) return accounts;
+-  const lookup = lookupSignal(signal);
+-  const results = await Promise.allSettled(missing.map(({ name }) =>
+-    listKiroProfiles({ authFile, account: name, signal: lookup, retry: { maxAttempts: 1 } })));
++  // Bound the requests, not the commit: a slow peer must not discard completed
++  // regions. The caller's cancellation still stops the whole operation.
++  const failed = new Set();
++  await Promise.all(missing.map(async ({ name }) => {
++    let reported = false;
++    try {
++      await listKiroProfiles({
++        authFile, account: name, signal, retry: { maxAttempts: 1 },
++        discovery: {
++          deadline: lookupSignal(signal),
++          onFailure(region, error) {
++            reported = true;
++            console.warn(`Kiro: ${name} profiles in ${region}: ${failureReason(error)}.`);
++          },
++        },
++      });
++    } catch (error) {
++      signal?.throwIfAborted();
++      failed.add(name);
++      if (!reported) console.warn(`Kiro: ${name} profile discovery: ${failureReason(error)}.`);
++    }
++  }));
+   signal?.throwIfAborted();
+-  for (const [index, result] of results.entries()) {
+-    if (result.status === "rejected" || !result.value.complete)
+-      console.warn(`Kiro: incomplete profile list for ${missing[index].name}; retry with omp-kiro auth profiles --account ${missing[index].name}.`);
+-  }
+-  return listKiroAccounts({ authFile, signal });
++  const latest = await listKiroAccounts({ authFile, signal });
++  // Do not pass off an older regional snapshot as a successful online lookup.
++  for (const entry of latest)
++    if (failed.has(entry.name) && !entry.catalog?.complete) entry.catalog = null;
++  return latest;
+ }
+ 
+ /** Standalone explicit refresh, with no dependency on an OMP model or running session. */
+@@ -88,10 +122,12 @@
+   const { targets } = kiroAccountTargets(selected);
+   let scope = targets;
+   if (!scope.length && selected.some(({ status, catalog }) =>
+-    status?.loggedIn && !status.disabled && status.kind !== "api-key" && !catalog))
++    status?.loggedIn && !status.disabled && status.kind !== "api-key" && !catalog?.complete))
+     throw new Error("The Kiro profile lookup did not complete. Check the connection and saved accounts.");
+   if (profile !== undefined) {
+     const byArn = targets.find(({ arn }) => arn === profile);
++    if (!byArn && selected[0].catalog?.complete === false)
++      throw new Error("The profile list is incomplete. Specify an exact assigned ARN instead of a name.");
+     scope = byArn ? [byArn] : targets.filter(({ name }) => name === profile);
+     if (scope.length !== 1)
+       throw new Error("The requested Kiro profile must match one assigned profile by exact name or ARN.");
+@@ -105,7 +141,7 @@
+   for (const [index, result] of results.entries()) {
+     const { provider, label } = scope[index];
+     if (result.status === "rejected") {
+-      console.warn(`Kiro: model discovery failed for ${provider}; retry with omp-kiro models.`);
++      console.warn(`Kiro: model discovery failed for ${provider}: ${failureReason(result.reason)}.`);
+       continue;
+     }
+     catalogs.push(result.value);
+diff --git a/server/profiles.mjs b/server/profiles.mjs
+--- a/server/profiles.mjs
++++ b/server/profiles.mjs
+@@ -10,16 +10,16 @@
+ import { fetchKiroUsage, KiroUsageError } from "./usage.mjs";
+ import { kiroProfileRegions } from "./wire.mjs";
+ 
+-/** Only a complete listing can replace the store's saved profile catalog. */
++/** Only model discovery may seed regional routes. Explicit selection still needs a complete listing. */
+ async function catalog(options) {
+   // A key has no profiles regardless of whether its API region has been
+   // resolved yet. Do not probe its region for a profile-only command.
+   if ((await readKiroAuth(options)).kind === "api-key") return { profiles: [], apiKey: true };
+-  const credential = await loadKiroAuth(options);
++  const credential = await loadKiroAuth(options.discovery ? { ...options, signal: options.discovery.deadline } : options);
+   if (credential.kind === "api-key") return { profiles: [], apiKey: true };
+   const { profiles, complete } = await queryKiroProfiles(credential, options);
+-  if (complete)
+-    await saveProfileCatalog(profiles, { authFile: options.authFile, account: options.account, credential, signal: options.signal });
++  if (complete || options.discovery)
++    await saveProfileCatalog(profiles, { authFile: options.authFile, account: options.account, credential, signal: options.signal, complete });
+   return { credential, profiles, complete };
+ }
+ 
+diff --git a/test/accounts.test.mjs b/test/accounts.test.mjs
+--- a/test/accounts.test.mjs
++++ b/test/accounts.test.mjs
+@@ -787,8 +787,8 @@
+   setEnv(t, "OMP_KIRO_MODEL_CATALOG_FILE", undefined);
+   setEnv(t, "OMP_KIRO_AUTH_FILE", authFile);
+   setEnv(t, "KIRO_API_KEY", undefined);
+-  const command = "paseo-catalog-" + "a".repeat(32);
+-  setEnv(t, "PASEO_OMP_CATALOG_COMMAND", command);
++  const command = "psess-catalog-" + "a".repeat(32);
++  setEnv(t, "PSESS_OMP_CATALOG_COMMAND", command);
+   const fetch = t.mock.method(globalThis, "fetch", () => { throw new Error("unexpected online discovery"); });
+   const model = { id: "gpt-shared", name: "Shared model" };
+   await saveKiroAuth(defaultLogin, { authFile, replacesLogin: true, profiles: [{ arn: DEFAULT_ARN, name: "Home" }] });
+@@ -822,7 +822,7 @@
+     await h.commands.get(command).handler(args, ctx);
+     return notifications.pop();
+   };
+-  const reply = refreshed => "PASEO_COMMAND_RESULT " + JSON.stringify({ requestId: "fixture", result: { refreshed } });
++  const reply = refreshed => "PSESS_COMMAND_RESULT " + JSON.stringify({ requestId: "fixture", result: { refreshed } });
+   assert.equal(await refresh("unrelated", model.id), reply(false));
+   assert.equal(h.providers.has(pin), false);
+   assert.equal(await refresh(pin, model.id), reply(true));
+diff --git a/test/store.test.mjs b/test/store.test.mjs
+--- a/test/store.test.mjs
++++ b/test/store.test.mjs
+@@ -163,7 +163,7 @@
+   assert.deepEqual(await readdir(named), ["broken.sqlite3"]);
+ });
+ 
+-test("failed online profile recovery cannot hide healthy accounts, use a stale ARN or invent a default", async (t) => {
++test("online recovery publishes fully listed regions without stale ARNs or a default", async (t) => {
+   const { named, authFile } = await fixture(t);
+   for (const name of ["partial", "healthy", "offline", "unavailable"])
+     oldFile(join(named, `${name}.sqlite3`), { active: login(name) });
+@@ -181,13 +181,39 @@
+     return Response.json({ models: [{ modelId: "auto", modelName: "Auto" }] });
+   });
+   const result = await refreshManagedKiroCatalog({ authFile });
+-  assert.deepEqual(result.providers.map(({ provider }) => provider), ["kiro-http", "kiro-healthy-team"]);
+-  assert.deepEqual(calls.sort(), [["healthy", arn], ["unavailable", arn]]);
+-  assert.equal(await readProfileCatalog({ authFile, account: "partial" }), null);
++  assert.deepEqual(result.providers.map(({ provider }) => provider), ["kiro-http", "kiro-healthy-team", "kiro-partial-team"]);
++  assert.deepEqual(calls.sort(), [["healthy", arn], ["partial", arn], ["unavailable", arn]]);
++  const partial = { authFile, account: "partial" };
++  const catalog = await readProfileCatalog(partial);
++  assert.equal(catalog.complete, false);
++  assert.deepEqual(catalog.profiles.map((p) => p.arn), [arn]);
++  assert.equal((await readKiroAuth(partial)).profile_arn, undefined);
++  assert.equal(await readProfileCatalog({ authFile, account: "offline" }), null);
++  await assert.rejects(refreshManagedKiroCatalog({ ...partial, profile: "Team" }), /exact assigned ARN/);
++  const scoped = await refreshManagedKiroCatalog({ ...partial, profile: arn });
++  assert.deepEqual(scoped.providers.map(({ provider }) => provider), ["kiro-partial-team"]);
+   assert.equal((await readKiroAuth({ authFile, account: "healthy" })).profile_arn, undefined);
+   assert.deepEqual((await listKiroAccounts({ authFile })).map(({ name }) => name), ["healthy", "offline", "partial", "unavailable"]);
+ });
+ 
++test("a failed region cannot supply routes through a different region, and diagnostics omit upstream text", async (t) => {
++  const { authFile } = await fixture(t);
++  await saveKiroAuth(login("east"), { authFile });
++  const warnings = [];
++  t.mock.method(console, "warn", (line) => warnings.push(line));
++  const requests = [];
++  t.mock.method(globalThis, "fetch", async (url, request) => {
++    requests.push(request.headers["x-amz-target"].split(".").at(-1));
++    if (url.includes("us-east-1"))
++      throw new TypeError("PRIVATE_MESSAGE", { cause: { code: "CERT_HAS_EXPIRED" } });
++    return Response.json({ profiles: [{ arn, profileName: "Team" }] });
++  });
++  await assert.rejects(refreshManagedKiroCatalog({ authFile }), /profile lookup did not complete/);
++  assert.deepEqual(requests, ["ListAvailableProfiles", "ListAvailableProfiles"]);
++  assert.deepEqual(warnings, ["Kiro: default profiles in us-east-1: TLS verification failed."]);
++  assert.deepEqual((await readProfileCatalog({ authFile })).profiles, []);
++});
++
+ test("concurrent refreshes are isolated by account even with the same profile ARN", async (t) => {
+   const { authFile } = await fixture(t);
+   const entered = Promise.withResolvers();

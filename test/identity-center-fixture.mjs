@@ -11,13 +11,16 @@ export function identityCenterFixture() {
   const deviceCode = randomBytes(16).toString("hex"), userCode = "TEST-ABCD";
   const token = randomBytes(32).toString("hex");
   const profiles = ["finance", "engineering"].map((name) => ({ profileName: name, arn: `arn:aws:codewhisperer:us-east-1:000000000001:profile/${name}` }));
+  const euProfile = { profileName: "Europe", arn: "arn:aws:codewhisperer:eu-central-1:000000000001:profile/europe" };
   const requests = [];
+  let outage;
   let rejectRegistration = false;
   let polls = 0;
   return {
     host,
     portal, region, verificationUri, userCode, selectedArn: profiles[1].arn,
     rejectNextRegistration() { rejectRegistration = true; },
+    setProfileOutage(value) { outage = value; },
     handle(destination, request, body, response) {
       const send = (data, status = 200) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
       if (destination === host) {
@@ -45,10 +48,26 @@ export function identityCenterFixture() {
         const operation = request.headers["x-amz-target"];
         if (operation === "AmazonCodeWhispererService.ListAvailableProfiles") {
           assert.ok(["management.us-east-1.kiro.dev", "management.eu-central-1.kiro.dev"].includes(destination));
-          send({ profiles: destination === "management.us-east-1.kiro.dev" ? profiles : [] });
+          const east = destination === "management.us-east-1.kiro.dev";
+          if (!outage) send({ profiles: east ? profiles : [] });
+          else if (outage === "all") send({ message: "PRIVATE_DENIAL_DETAIL" }, 403);
+          else if (east) send({ profiles: [profiles[0]] });
+          else if (outage === "timeout") return true; // Only the client deadline closes the request.
+          else if (outage === "recovered") send({ profiles: [euProfile] });
+          else if (!body.nextToken) send({ profiles: [euProfile], nextToken: "fixture-page-2" });
+          else {
+            assert.equal(body.nextToken, "fixture-page-2");
+            send({ message: "PRIVATE_DENIAL_DETAIL" }, 403);
+          }
         } else {
           assert.equal(operation, "KiroControlPlaneBearerService.ListAvailableModels");
-          assert.ok(profiles.some((p) => p.arn === body.profileArn));
+          if (body.profileArn === euProfile.arn) {
+            assert.equal(outage, "recovered", "A route from an incomplete page was used");
+            assert.equal(destination, "management.eu-central-1.kiro.dev");
+          } else {
+            assert.ok(profiles.some((p) => p.arn === body.profileArn));
+            assert.equal(destination, "management.us-east-1.kiro.dev");
+          }
           send({ models: [{ modelId: "office-catalog-model", modelName: "Office catalog model" }] });
         }
       } else return false;

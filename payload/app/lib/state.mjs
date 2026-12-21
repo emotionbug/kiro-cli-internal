@@ -36,10 +36,12 @@ export const ompModes = ["full", "write", "ask"];
 const builtinProviders = ["claude", "codex", "copilot", "opencode", "pi", "omp", "antigravity", "muse", "hoplite"];
 
 export async function readPluginPin() {
-  const pin = (await json(pluginProjection))?.upstream?.commit;
-  if (!/^[a-f0-9]{40}$/.test(pin ?? ""))
+  const projection = await json(pluginProjection);
+  const commit = projection?.upstream?.commit;
+  const patch = projection?.patchSha256;
+  if (!/^[a-f0-9]{40}$/.test(commit ?? "") || !/^[a-f0-9]{64}$/.test(patch ?? ""))
     throw new Error("The pinned Kiro extension projection is missing or invalid; use the complete bundle.");
-  return pin;
+  return `${commit}:${patch}`;
 }
 
 export async function json(file, fallback = null) {

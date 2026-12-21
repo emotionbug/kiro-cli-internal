@@ -1,4 +1,4 @@
-# Passession + OMP + Kiro HTTP 0.8.0 — Windows x64
+# Passession + OMP + Kiro HTTP 0.8.1 — Windows x64
 
 **Passession 네이티브 앱 → OMP → Kiro HTTP → 승인된 프록시/게이트웨이 → Kiro 서비스** 구성입니다. 예전 Paseo 웹 UI와 JavaScript 데몬은 포함하지 않습니다. OMP가 파일·명령·도구 실행과 대화 기록을 담당합니다. Kiro CLI·WezTerm·Electron·별도 브라우저 엔진은 필요하지 않습니다.
 
@@ -8,7 +8,7 @@
 |---|---|
 | Passession 앱·Rust 데몬/CLI | 0.13.82 (`psess-sessions.exe`·`psess.exe`) |
 | OMP | 19.8.6 |
-| `omp-kiro` HTTP 확장 | 0.9.1 (`3cee11a`, PSESS의 열린 대화 모델 갱신 규약 적용) |
+| `omp-kiro` HTTP 확장 | 0.9.1 (`3cee11a`, PSESS의 열린 대화 모델 갱신 및 리전별 프로필 자동 조회 패치 적용) |
 | Node.js | 26.13.1 LTS |
 | Python 표준 라이브러리 | 3.15.2 |
 | ripgrep / jq | 15.2.0 / 1.8.2 |
@@ -21,7 +21,7 @@ OMP에는 `app/omp-network-policy.json`을 적용합니다. 같은 OMP 버전의
 
 ## 이전 버전에서 업데이트
 
-기존 폴더에서 `stop.cmd`를 실행하고 앱과 OMP 터미널을 모두 닫으세요. **계정 DB 형식이 바뀝니다.** 이전 버전으로 돌아갈 수 있어야 한다면 먼저 개인 데이터 폴더를 안전하게 백업하세요. 새 폴더에 압축을 풀고 기존 데이터 경로로 `setup.cmd` → `start.cmd`를 실행합니다. 확장이 처음 계정 DB를 열 때 `auth.sqlite3`·`auth.sqlite`와 `accounts/<이름>.sqlite3`를 `accounts.sqlite3`로 통합하며, 성공적으로 옮긴 원본은 자동 삭제합니다. `auth.cmd accounts`로 계정을 확인하고 **Kiro HTTP** 모델 목록을 갱신하세요. 기존 대화에서 새로 추가한 계정의 모델도 선택할 수 있습니다.
+기존 폴더에서 `stop.cmd`를 실행하고 앱과 OMP 터미널을 모두 닫으세요. **0.8.0에서 업데이트할 때는 기존 계정 DB를 그대로 사용합니다.** 0.7.x 이하에서는 계정 DB 형식이 바뀝니다. 이전 버전으로 돌아갈 수 있어야 한다면 먼저 개인 데이터 폴더를 안전하게 백업하세요. 새 폴더에 압축을 풀고 기존 데이터 경로로 `setup.cmd` → `start.cmd`를 실행합니다. 확장이 처음 계정 DB를 열 때 `auth.sqlite3`·`auth.sqlite`와 `accounts/<이름>.sqlite3`를 `accounts.sqlite3`로 통합하며, 성공적으로 옮긴 원본은 자동 삭제합니다. `auth.cmd accounts`로 계정을 확인하고 **Kiro HTTP** 모델 목록을 갱신하세요. 기존 대화에서 새로 추가한 계정의 모델도 선택할 수 있습니다.
 
 ## 처음 사용
 
@@ -41,9 +41,8 @@ OMP에는 `app/omp-network-policy.json`을 적용합니다. 같은 OMP 버전의
 auth.cmd accounts
 auth.cmd login --account work --provider identity-center --start-url https://YOUR-ORGANIZATION.awsapps.com/start --region YOUR-SSO-REGION
 auth.cmd status --account work
-auth.cmd profiles --account work --usage
-auth.cmd profile --account work --profile "실제 프로필 ARN 또는 고유한 이름"
 models.cmd --account work --json
+auth.cmd profiles --account work --usage
 usage.cmd --account work
 doctor.cmd --verify-all
 omp.cmd --model kiro-http/auto
@@ -55,7 +54,9 @@ omp.cmd --model kiro-http/auto
 
 **계정과 AWS 프로필은 다릅니다.** `--account work`는 이 PC의 로그인 이름입니다. 기존 0.6.x 로그인은 `default`이며 이름을 바꾸거나 DB를 복사할 필요가 없습니다. `login`·`import-cli`에서 이름을 생략하면 터미널에서는 질문하고 비대화형 실행에는 `--account`가 필요합니다. 같은 이름으로 다시 로그인하면 그 계정의 자격 증명을 바꿉니다.
 
-프로필이 여러 개라는 메시지는 로그인 실패를 뜻하지 않습니다. 위 `profiles`로 **같은 계정**의 ARN을 확인하고 `profile`로 선택합니다. 풀은 여전히 여러 프로필을 사용할 수 있으므로 생성 요청을 고정하려면 모델 제공자도 고정하세요. 이전 래퍼가 저장한 `models.json`과 `catalogs/`는 읽지 않습니다. 목록은 `omp-kiro`가 실제 계정에 확인한 결과를 사용합니다.
+모델 갱신에 기본 프로필 지정은 필요하지 않습니다. 한 리전의 조회가 실패하면 모든 페이지를 확인한 다른 리전의 프로필만 사용합니다. 다음 모델 갱신 때 불완전한 목록을 다시 조회합니다. 이전에 확인한 전체 목록과 기본 프로필 선택을 일부 결과로 덮어쓰지 않습니다. 기본 프로필을 바꾸는 `auth.cmd profile --account work --profile "ARN 또는 고유 이름"`은 전체 조회가 성공해야 합니다.
+
+`OMP catalog refresh command exited with status 1`이 뜨면 같은 데이터 경로에서 CMD는 `models.cmd --omp-json >NUL`, PowerShell은 `.\models.cmd --omp-json > $null`을 실행하세요. 오류 출력에 계정별 리전과 HTTP 상태·시간 초과·TLS 등 실패 사유가 표시됩니다. 일반 계정의 조회 대상은 `management.us-east-1.kiro.dev`와 `management.eu-central-1.kiro.dev`입니다. 둘 다 실패하면 프록시·승인된 CA·로그인 상태를 확인하세요. 인증 DB를 삭제하거나 TLS 검증을 끄지 마세요.
 
 로그아웃은 `auth.cmd logout --account work`입니다. `auth.cmd status --account work`로 확인하세요. 다른 로그인이나 브라우저 SSO 쿠키는 삭제하지 않습니다. `--provider google`, `github`, `builder-id`, `api-key`도 지원합니다. API 키는 명령행 옵션으로 전달하지 말고 로그인 입력창 또는 표준 입력에만 입력하세요. 호출 셸의 `KIRO_API_KEY`는 전용 계정을 대신하지 않습니다.
 

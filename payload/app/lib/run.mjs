@@ -112,7 +112,7 @@ export function argumentsFor(argv) {
 async function trust(state, flags) {
   const file = path.join(state.root, "trust.json");
   const pluginPin = await readPluginPin();
-  if ((await json(file))?.pluginCommit === pluginPin) return;
+  if ((await json(file))?.pluginPin === pluginPin) return;
   let accepted = flags["accept-plugin-code"];
   if (!accepted && process.stdin.isTTY) {
     const { confirm, isCancel } = await import("@clack/prompts");
@@ -127,7 +127,7 @@ async function trust(state, flags) {
     throw new Error(
       "Extension code was not enabled. Review the bundled source, then use --accept-plugin-code or accept the interactive prompt.",
     );
-  await save(file, { pluginCommit: pluginPin, acceptedAt: new Date().toISOString() });
+  await save(file, { pluginPin, acceptedAt: new Date().toISOString() });
 }
 // Passession stores a cost-12 bcrypt hash (daemon.auth.password). Bun, which
 // the compiled OMP binary embeds, provides the same bcrypt; Passession's own
@@ -648,8 +648,8 @@ async function doctor(state, flags) {
   ])
     if (entry !== relative(file)) throw new Error(`Bundle layout mismatch: ${relative(file)}`);
   const pluginPin = await readPluginPin();
-  if (native.plugin.commit !== pluginPin || native.plugin.projection !== relative(pluginProjection))
-    throw new Error("Bundled extension commit does not match this runtime's trust pin.");
+  if (`${native.plugin.commit}:${native.plugin.patchSha256}` !== pluginPin || native.plugin.projection !== relative(pluginProjection))
+    throw new Error("Bundled extension source or patch does not match this runtime's trust pin.");
   const critical = new Set([
     "runtime/node/node.exe",
     "runtime/proxy/kiro-proxy.exe",
@@ -658,6 +658,7 @@ async function doctor(state, flags) {
     native.omp.networkPolicy,
     native.omp.executable,
     native.plugin.projection,
+    ...["auth", "catalog-refresh", "profiles"].map((name) => `${native.plugin.root}/server/${name}.mjs`),
     relative(pluginAuthCli),
     relative(pluginSetupDevice),
     native.plugin.extension,
@@ -696,7 +697,7 @@ async function doctor(state, flags) {
         desktopApp: { version: native.passessionApp.version, path: native.passessionApp.executable },
         omp: native.omp.version,
         plugin: { version: native.plugin.version, commit: native.plugin.commit },
-        pluginTrusted: (await json(path.join(state.root, "trust.json")))?.pluginCommit === pluginPin,
+        pluginTrusted: (await json(path.join(state.root, "trust.json")))?.pluginPin === pluginPin,
         proxy: "native-winhttp-sspi",
         networkMode: state.config.network.mode,
         nodeHeapMb: state.config.nodeHeapMb,

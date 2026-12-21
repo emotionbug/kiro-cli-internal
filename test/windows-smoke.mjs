@@ -515,6 +515,67 @@ async function qualify() {
     assert.equal(reasoning.defaultLevel, "low");
     assert.equal(reasoning.requiresEffort, true);
     await checked(cmd("auth", ["logout"]), "Default logout");
+    report.phase = "two Identity Center accounts without a selected profile";
+    const offices = ["office-a", "office-b"];
+    const regionalModel = (name, id) => `kiro-${name}-${id}/office-catalog-model`;
+    const eastModels = offices.map((name) => regionalModel(name, "finance"));
+    const refreshOffices = () => cmd("models", ["--omp-json"]).done;
+    enterprise.setProfileOutage("second-page");
+    for (const name of offices) {
+      await checked(cmd("auth", ["login", "--account", name, "--provider", "identity-center",
+        "--start-url", enterprise.portal, "--region", enterprise.region]), "Regional sign-in");
+    }
+    const regional = await refreshOffices();
+    assert.equal(regional.code, 0);
+    assert.deepEqual(JSON.parse(regional.stdout).map((row) => `${row.provider}/${row.id}`),
+      ["kiro-http/office-catalog-model", ...eastModels]);
+    for (const name of offices)
+      assert.ok(regional.stderr.includes(`${name} profiles in eu-central-1: HTTP 403`));
+    assert.ok(!regional.stderr.includes("PRIVATE_DENIAL_DETAIL"));
+    const accountRows = async () => JSON.parse(await checked(cmd("auth", ["accounts", "--json"]),
+      "Regional account inventory")).accounts.filter(({ name }) => offices.includes(name));
+    assert.deepEqual((await accountRows()).map(({ name, selectedArn, catalog }) =>
+      [name, selectedArn, catalog.complete, catalog.profiles.map((p) => p.name)]),
+      offices.map((name) => [name, null, false, ["finance"]]));
+    const select = await cmd("auth", ["profile", "--account", offices[0], "--profile", "finance"]).done;
+    assert.equal(select.code, 1);
+    assert.match(select.stderr, /profile lookup was incomplete/);
+    enterprise.setProfileOutage("all");
+    const unavailable = await refreshOffices();
+    assert.equal(unavailable.code, 1, "An old partial listing masked a total outage");
+    assert.equal(unavailable.stdout.trim(), "");
+    assert.match(unavailable.stderr, /profile lookup did not complete/);
+    for (const name of offices)
+      for (const region of ["us-east-1", "eu-central-1"])
+        assert.ok(unavailable.stderr.includes(`${name} profiles in ${region}: HTTP 403`));
+    assert.ok(!unavailable.stderr.includes("PRIVATE_DENIAL_DETAIL"));
+    enterprise.setProfileOutage("timeout");
+    await start();
+    await withPrivateDaemon(port, async (request) => {
+      const ack = await request("refresh_providers_snapshot_request", { cwd: workspace, providers: ["kiro-http"] });
+      assert.equal(ack.acknowledged, true);
+      const response = await request("list_provider_models_request", { provider: "kiro-http", cwd: workspace });
+      assert.equal(response.error, null);
+      for (const model of eastModels) assert.ok(response.models.some(({ id }) => id === model));
+      assert.ok(!response.models.some(({ id }) => id.includes("-europe/")));
+    });
+    await stop();
+    report.identityCenter.regionalDiscovery = true;
+    enterprise.setProfileOutage("recovered");
+    const recovered = await refreshOffices();
+    assert.equal(recovered.code, 0);
+    assert.deepEqual(JSON.parse(recovered.stdout).map((row) => `${row.provider}/${row.id}`).sort(),
+      ["kiro-http/office-catalog-model", ...eastModels, ...offices.map((name) => regionalModel(name, "europe"))].sort());
+    const complete = await accountRows();
+    assert.deepEqual(complete.map(({ name, selectedArn, catalog }) => [name, selectedArn, catalog.complete]),
+      offices.map((name) => [name, null, true]));
+    enterprise.setProfileOutage("second-page");
+    await checked(cmd("auth", ["profiles", "--account", offices[0], "--json"]), "Incomplete manual lookup");
+    assert.deepEqual(await accountRows(), complete, "Partial lookup replaced the last complete account listing");
+    for (const name of offices)
+      await checked(cmd("auth", ["logout", "--account", name]), "Regional logout");
+    enterprise.setProfileOutage(undefined);
+    report.identityCenter.regionalRecovery = true;
     await checked(cmd("auth", ["import-cli", "--account", account]), "Named credential import");
     const named = await privateStatus(account);
     assert.equal(named.kind, "social");
