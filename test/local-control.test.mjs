@@ -28,7 +28,7 @@ test("private daemon connections bypass inherited Node environment proxies", asy
     root,
     home: path.join(root, "passession"),
     ompDir: path.join(root, "omp"),
-    authFile: path.join(root, "auth.sqlite3"),
+    authFile: path.join(root, "accounts.sqlite3"),
     config: { nodeHeapMb: 128 },
   };
   const address = `http://127.0.0.1:${proxy.address().port}`;

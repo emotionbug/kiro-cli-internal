@@ -1,4 +1,4 @@
-# Passession + OMP + Kiro HTTP 0.7.1 — Windows x64
+# Passession + OMP + Kiro HTTP 0.8.0 — Windows x64
 
 **Passession 네이티브 앱 → OMP → Kiro HTTP → 승인된 프록시/게이트웨이 → Kiro 서비스** 구성입니다. 예전 Paseo 웹 UI와 JavaScript 데몬은 포함하지 않습니다. OMP가 파일·명령·도구 실행과 대화 기록을 담당합니다. Kiro CLI·WezTerm·Electron·별도 브라우저 엔진은 필요하지 않습니다.
 
@@ -6,9 +6,9 @@
 
 | 구성요소 | 고정 버전 |
 |---|---|
-| Passession 앱·Rust 데몬/CLI | 같은 고정 upstream 소스 커밋에서 빌드 (정확한 버전·커밋은 `bundle-manifest.json`) |
-| OMP | 19.4.2 |
-| `omp-kiro` HTTP 확장 | 0.9.1 |
+| Passession 앱·Rust 데몬/CLI | 0.13.82 (`psess-sessions.exe`·`psess.exe`) |
+| OMP | 19.8.6 |
+| `omp-kiro` HTTP 확장 | 0.9.1 (`3cee11a`, PSESS의 열린 대화 모델 갱신 규약 적용) |
 | Node.js | 26.13.1 LTS |
 | Python 표준 라이브러리 | 3.15.2 |
 | ripgrep / jq | 15.2.0 / 1.8.2 |
@@ -18,6 +18,10 @@
 실행 시 최신 버전을 다운로드하지 않습니다. 입력 출처·소스 커밋·SHA-256·전체 파일 목록은 `bundle-manifest.json`, 라이선스는 `LICENSES/` 및 각 구성요소에 있습니다. 공식 upstream 데몬의 웹 리소스는 그대로 동봉하지만 전용 데몬에서는 웹 UI를 끕니다. in-app update와 내장 Tailscale은 포함하지 않습니다.
 
 OMP에는 `app/omp-network-policy.json`을 적용합니다. 같은 OMP 버전의 공식 정적 카탈로그·동적 제공자 레지스트리에서 기본 제공자 전체를 비활성화하여 Kiro 이외의 모델 목록을 자동 조회하지 않습니다. OMP 시작 시 업데이트 확인·자동 업데이트·marketplace 자동 갱신도 끕니다. 사용자가 직접 실행한 네트워크 도구를 차단하는 방화벽은 아닙니다.
+
+## 이전 버전에서 업데이트
+
+기존 폴더에서 `stop.cmd`를 실행하고 앱과 OMP 터미널을 모두 닫으세요. **계정 DB 형식이 바뀝니다.** 이전 버전으로 돌아갈 수 있어야 한다면 먼저 개인 데이터 폴더를 안전하게 백업하세요. 새 폴더에 압축을 풀고 기존 데이터 경로로 `setup.cmd` → `start.cmd`를 실행합니다. 확장이 처음 계정 DB를 열 때 `auth.sqlite3`·`auth.sqlite`와 `accounts/<이름>.sqlite3`를 `accounts.sqlite3`로 통합하며, 성공적으로 옮긴 원본은 자동 삭제합니다. `auth.cmd accounts`로 계정을 확인하고 **Kiro HTTP** 모델 목록을 갱신하세요. 기존 대화에서 새로 추가한 계정의 모델도 선택할 수 있습니다.
 
 ## 처음 사용
 
@@ -45,9 +49,9 @@ doctor.cmd --verify-all
 omp.cmd --model kiro-http/auto
 ```
 
-**한 기업 계정만 사용하려면** `auth.cmd accounts`에 표시되는 `kiro-<계정>-<프로필 ID>/<실제 모델 ID>`를 Passession 또는 OMP에서 선택하세요. `kiro-http/<모델 ID>`는 로그인한 계정·프로필을 함께 쓰는 풀입니다. 현재 경로가 요청을 거부하면 다른 경로를 사용할 수 있어 특정 계정 사용을 보장하지 않습니다. 사용 가능한 경로가 `default` 하나의 한 프로필뿐이면 고정 제공자 없이 `kiro-http`가 그 경로를 사용합니다. `auto`도 실제 계정 목록에 있는 경우에만 선택할 수 있습니다.
+**한 기업 계정만 사용하려면** `auth.cmd accounts`에 표시되는 `kiro-<계정>-<프로필 ID>/<실제 모델 ID>`를 Passession 또는 OMP에서 선택하세요. `kiro-http/<모델 ID>`는 로그인한 계정·프로필을 함께 쓰는 풀입니다. 현재 경로가 요청을 거부하면 다른 경로를 사용할 수 있어 특정 계정 사용을 보장하지 않습니다. 프로필이 하나여도 고정 제공자가 표시됩니다. `auto`도 실제 계정 목록에 있는 경우에만 선택할 수 있습니다. 계정별 잔여량은 `usage.cmd --account work --profile "프로필 ARN"`으로 확인하세요. Passession 0.13.82의 내장 사용량 화면은 계정별로 DB가 분리된 구버전 형식을 기준으로 조회합니다.
 
-추론을 지원하는 모델의 선택지는 확장이 제공하는 계정 메타데이터를 따릅니다. 추론이 필수인 모델에는 Off를 제공하지 않습니다. `models.cmd`는 실제 목록을 읽고 확장 캐시를 갱신하며 Passession 설정을 수정하거나 데몬을 재시작하지 않습니다. `--account` 없이 실행하면 모든 로그인한 경로를 대상으로 하고, `--profile ARN`을 단독으로 지정하면 `default` 계정으로 제한됩니다. 열린 Passession 화면을 갱신하려면 제공자의 모델 갱신 동작을 사용하세요.
+추론을 지원하는 모델의 선택지는 확장이 제공하는 계정 메타데이터를 따릅니다. 추론이 필수인 모델에서 Off를 선택하거나 Auto가 Off로 결정되면 확장이 모델에서 지원하는 가장 낮은 추론 단계를 사용합니다. `models.cmd`는 실제 목록을 읽고 확장 캐시를 갱신하며 Passession 설정을 수정하거나 데몬을 재시작하지 않습니다. `--account` 없이 실행하면 모든 로그인한 경로를 대상으로 하고, `--profile ARN`을 단독으로 지정하면 `default` 계정으로 제한됩니다. 열린 Passession 화면을 갱신하려면 제공자의 모델 갱신 동작을 사용하세요.
 
 **계정과 AWS 프로필은 다릅니다.** `--account work`는 이 PC의 로그인 이름입니다. 기존 0.6.x 로그인은 `default`이며 이름을 바꾸거나 DB를 복사할 필요가 없습니다. `login`·`import-cli`에서 이름을 생략하면 터미널에서는 질문하고 비대화형 실행에는 `--account`가 필요합니다. 같은 이름으로 다시 로그인하면 그 계정의 자격 증명을 바꿉니다.
 
@@ -92,7 +96,7 @@ OMP 도구는 사용자 권한으로 실행합니다. Full Access는 파일 변�
 
 `web_search`는 같은 Kiro 인증으로 Kiro `/mcp`에 검색을 요청하고 출처·인용·재현 제한을 보존합니다. 이 검색 도구가 반환 URL을 자동으로 가져오거나 다른 검색 서비스로 fallback하지는 않습니다. OMP의 다른 도구를 사용자가 실행하여 별도 네트워크 요청을 하는 것까지 막는 기능은 아닙니다.
 
-Kiro HTTP의 일시적인 연결·DNS·소켓·HTTP 오류는 사용자 취소 전까지 30초 주기로 재시도하며 더 긴 `Retry-After`를 지킵니다. 선택 모델·대화 ID·완료된 도구 결과를 유지하고, 중단 전에 표시한 텍스트를 한 번 보존하여 이어받습니다. 완료된 도구를 다시 실행해서 복구하지 않습니다. 이미 서비스가 받은 요청은 응답이 유실되어도 과금될 수 있으며 exactly-once를 보장하지 않습니다.
+Kiro HTTP는 응답 시작 전 일시적 생성 오류에 기본 30초 후 한 번만 재시도하고 더 긴 `Retry-After`를 지킵니다. 프로필 전환도 횟수에 포함합니다. 텍스트·추론·도구 출력 또는 과금 정보가 도착한 뒤 끊기면 자동 재전송하지 않습니다. 대화와 실제 작업 결과를 확인하고 필요한 경우에만 이어서 요청하세요. 응답을 받지 못한 요청도 이미 과금되었을 수 있습니다.
 
 네이티브 Passession의 연결 복구는 해당 버전의 구현을 따릅니다. 예전 웹 UI에 적용했던 고정 30초 패치를 새 앱에도 적용했다고 주장하지 않습니다. 전송 수락 여부가 불명확한 변경 요청은 내역부터 확인하세요.
 
@@ -112,6 +116,6 @@ Node wrapper의 프로세스별 V8 old-space 설정은 OMP/Bun·네이티브 앱
 
 OMP의 계정·설정·세션·모델은 `<data-dir>\omp\agent`에 저장합니다. 데이터 폴더와 사용자 홈이 서로 다른 드라이브이면 OMP의 부가 로그·캐시·worktree·런타임 상태는 홈의 `.kiro-internal-omp\<데이터 경로 해시>`에 따로 저장합니다(`doctor.cmd`의 `ompMachineRoot`). 기존 `~\.omp`와 공유하지 않습니다.
 
-네이티브 앱은 Windows 세션당 한 인스턴스만 지원합니다. 다른 `paseo_sessions.exe`가 실행 중이면 실행기가 앱 기동을 거부합니다. **앱 시작 시 upstream이 HKCU 알림/AUMID·CLSID 등록을 자기 EXE 경로로 갱신합니다.** 설치된 Paseo Sessions의 알림 활성화 대상도 바뀔 수 있습니다. 완전히 무설치·레지스트리 무변경인 앱은 아니며, 이 영향이 허용되지 않는 PC에서는 `--no-app`과 CLI를 사용하세요.
+네이티브 앱은 Windows 세션당 한 인스턴스만 지원합니다. 다른 `psess-sessions.exe`가 실행 중이면 실행기가 앱 기동을 거부합니다. **앱 시작 시 upstream이 HKCU 알림/AUMID·CLSID 등록을 자기 EXE 경로로 갱신합니다.** 설치된 Passession의 알림 활성화 대상도 바뀔 수 있습니다. 완전히 무설치·레지스트리 무변경인 앱은 아니며, 이 영향이 허용되지 않는 PC에서는 `--no-app`과 CLI를 사용하세요.
 
 `doctor.cmd --verify-all`은 파일 무결성을 확인하며 실서비스 로그인·추론 성공을 의미하지 않습니다. 제어된 upstream 검사도 실제 회사망·PAC·SSPI·계정 권한·할당량의 현장 검증을 대신하지 않습니다. **Server 2019/build 17763 호환성은 확인되지 않았습니다.** 최신 구성요소를 과거 OS에서 실행할 수 있다고 가정하지 마세요.

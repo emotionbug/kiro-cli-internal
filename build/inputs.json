@@ -1,47 +1,83 @@
 {
   "schemaVersion": 2,
-  "sourceDateEpoch": 1794528000,
+  "sourceDateEpoch": 1797724800,
   "target": "win32-x64",
-  "passessionSource": {
-    "repository": "https://github.com/emotionbug/Passession",
-    "commit": "038f9c06a7a05cf9ec25e2202ea6735c84d32eef"
-  },
   "assets": {
+    "passessionApp": {
+      "version": "0.13.82",
+      "repository": "https://github.com/emotionbug/Passession",
+      "releaseTag": "v0.13.82",
+      "commit": "e4e29bf8ba7c5b8da67d98101507f3ddb19ef798",
+      "url": "https://github.com/emotionbug/Passession/releases/download/v0.13.82/PSESS-Component-app-0.13.82-windows-x64.zip",
+      "sha256": "9b25ed4a5af12f06ae61225ef6979a87d4670a46007605559091b6ee81c261f7",
+      "size": 45314706,
+      "checksumSource": "https://github.com/emotionbug/Passession/releases/download/v0.13.82/components-windows-x64.json",
+      "component": {
+        "id": "app",
+        "target": "windows-x64",
+        "inputHash": "b612047cbe5f65a170880616cbbb00037f16765d81c8c4c53ec68cd39a6c743e",
+        "abiVersion": 1,
+        "requires": { "daemon": 1, "tailnet": 1, "update-helper": 2 }
+      },
+      "executable": "psess-sessions.exe",
+      "executableSha256": "90c761c60db60535d06f1d8e16deb1904f9195a5cc9c9506d6e536668708f2e0",
+      "license": "Apache-2.0; packaged third-party notices retained"
+    },
+    "passessionDaemon": {
+      "version": "0.13.82",
+      "repository": "https://github.com/emotionbug/Passession",
+      "releaseTag": "v0.13.82",
+      "commit": "e4e29bf8ba7c5b8da67d98101507f3ddb19ef798",
+      "url": "https://github.com/emotionbug/Passession/releases/download/v0.13.82/PSESS-Component-daemon-0.13.82-windows-x64.zip",
+      "sha256": "be8580ee70f0150ec02ea6b67033701d4d7452759652c0f9a541a7ced2ae967c",
+      "size": 37721403,
+      "checksumSource": "https://github.com/emotionbug/Passession/releases/download/v0.13.82/components-windows-x64.json",
+      "component": {
+        "id": "daemon",
+        "target": "windows-x64",
+        "inputHash": "ea86473762e4aaf97a0f005c55cd07c48fc85b082bccaa4b9f564ad6e97fdf3a",
+        "abiVersion": 1,
+        "requires": {}
+      },
+      "executable": "psess.exe",
+      "executableSha256": "53e49ef12bdbcbaafa94574e41bcfcfea8bca362745b9951ee17cdf13b20d3d5",
+      "license": "Apache-2.0; packaged third-party notices retained"
+    },
     "omp": {
-      "version": "19.4.2",
+      "version": "19.8.6",
       "repository": "https://github.com/can1357/oh-my-pi",
-      "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.4.2/omp-windows-x64.exe",
-      "sha256": "4c5dc899b76f1fa695ae7fc2b6f004176686b8eea30ab4b4c4a6eb544ee61fdb",
-      "checksumSource": "https://api.github.com/repos/can1357/oh-my-pi/releases/tags/v19.4.2",
+      "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.8.6/omp-windows-x64.exe",
+      "sha256": "df3327b436108b90d11378649e090e998211ba2cedc081797779fefa92060d97",
+      "checksumSource": "https://api.github.com/repos/can1357/oh-my-pi/releases/tags/v19.8.6",
       "license": "MIT (LICENSES/OMP-LICENSE.txt); standalone executable with its embedded JavaScript runtime",
       "purpose": "Unmodified upstream standalone OMP agent executable; no separate Bun or npm install"
     },
     "ompLicense": {
-      "version": "19.4.2",
-      "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.4.2/LICENSE",
+      "version": "19.8.6",
+      "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.8.6/LICENSE",
       "sha256": "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63",
-      "checksumSource": "https://api.github.com/repos/can1357/oh-my-pi/releases/tags/v19.4.2"
+      "checksumSource": "https://api.github.com/repos/can1357/oh-my-pi/releases/tags/v19.8.6"
     },
     "ompCatalog": {
-      "version": "19.4.2",
-      "url": "https://raw.githubusercontent.com/can1357/oh-my-pi/v19.4.2/packages/catalog/src/models.json",
-      "sha256": "57b1026bd01d473d4c09aa5f3c715949aa8298e31db9caebc21d285597ed3f28",
+      "version": "19.8.6",
+      "url": "https://raw.githubusercontent.com/can1357/oh-my-pi/v19.8.6/packages/catalog/src/models.json",
+      "sha256": "99bc481dbc48a9ac4d47389fd1037ab064804983bfef12f1f5e0fe8c97c9adea",
       "buildToolOnly": true,
       "purpose": "Authoritative bundled provider identifiers for the generated Kiro-only OMP configuration"
     },
     "ompProviderRules": {
-      "version": "19.4.2",
-      "url": "https://raw.githubusercontent.com/can1357/oh-my-pi/v19.4.2/packages/catalog/src/compat/rules.json",
-      "sha256": "166254df191d1b1f91111a9a2466c5469d2d12f440af5ea682cc7c9b3f630f24",
+      "version": "19.8.6",
+      "url": "https://raw.githubusercontent.com/can1357/oh-my-pi/v19.8.6/packages/catalog/src/compat/rules.json",
+      "sha256": "ed8fcf2e9bcd38af378e4ba6b715cfe675e6be8ee6be44142408fd2d9e0baa81",
       "buildToolOnly": true,
       "purpose": "Complete built-in provider registry, including dynamic-only providers; consumed as JSON, never executed"
     },
     "plugin": {
       "version": "0.9.1",
       "repository": "https://github.com/emotionbug/omp-kiro",
-      "commit": "756f2ff77cd2ee83f4d7cdd110605915ce9a8b94",
-      "url": "https://codeload.github.com/emotionbug/omp-kiro/tar.gz/756f2ff77cd2ee83f4d7cdd110605915ce9a8b94",
-      "sha256": "5e0368bed657461540f45a616c785e2a261a7a05a13f1bbc8cd6fd195fc91a2b",
+      "commit": "3cee11ad829dc3786bcb46afb2fb185f5b03831a",
+      "url": "https://codeload.github.com/emotionbug/omp-kiro/tar.gz/3cee11ad829dc3786bcb46afb2fb185f5b03831a",
+      "sha256": "474559a3b10ea2b054bb40415ffbc38645a6ecca456f56f114f353f82b0d0ee2",
       "license": "Apache-2.0"
     },
     "node": {

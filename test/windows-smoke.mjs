@@ -78,8 +78,8 @@ async function qualify() {
     desktopUi: "Not exercised by this CLI qualification; separate native UI evidence required",
   };
   const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    !/^(?:HOME$|USERPROFILE$|PASEO_|OMP_|PI_|KIRO_|BUN_|NODE_OPTIONS$|NODE_EXTRA_CA_CERTS$|(?:HTTP|HTTPS|ALL|NO)_PROXY$)/i.test(key)));
-  Object.assign(environment, { HOME: callerHome, USERPROFILE: callerHome, NODE_TLS_REJECT_UNAUTHORIZED: "1", DO_NOT_TRACK: "1", PASEO_PASSWORD: password });
+    !/^(?:HOME$|USERPROFILE$|PSESS_|PASEO_|OMP_|PI_|KIRO_|BUN_|NODE_OPTIONS$|NODE_EXTRA_CA_CERTS$|(?:HTTP|HTTPS|ALL|NO)_PROXY$)/i.test(key)));
+  Object.assign(environment, { HOME: callerHome, USERPROFILE: callerHome, NODE_TLS_REJECT_UNAUTHORIZED: "1", DO_NOT_TRACK: "1", PSESS_PASSWORD: password });
   // These caller settings must not replace the managed DB login or select ACP.
   environment.KIRO_API_KEY = "ksk_deliberately_ignored_fixture_key";
   environment.KIRO_API_REGION = "us-east-1";
@@ -95,6 +95,7 @@ async function qualify() {
   const outputFile = path.join(workspace, "chain result 한글.txt");
   const promptMarker = "KIRO_PORTABLE_RECOVERY_REQUEST";
   const partialText = "KIRO_PORTABLE_INTERRUPTED_TEXT";
+  const continueMarker = "KIRO_PORTABLE_EXPLICIT_CONTINUATION";
   const finalText = "KIRO_PORTABLE_CHAIN_OK";
   const resumeMarker = "KIRO_PORTABLE_RESUME_REQUEST";
   const toolId = "portable-write-1", searchId = "portable-search-1";
@@ -343,13 +344,13 @@ async function qualify() {
           const partial = frame("assistantResponseEvent", { content: partialText });
           response.writeHead(200, { "content-type": "application/vnd.amazon.eventstream", "content-length": partial.length + 1024 });
           response.flushHeaders(); response.write(partial);
-          await delay(300); failedAt = performance.now(); response.destroy();
+          await delay(300); response.destroy();
           return;
         }
         assert.equal(await readFile(outputFile, "utf8"), guardedText, "Completed write was replayed");
         if (generations === 4) {
-          retryObserved("partial-disconnect"); sequence.push("search-tool");
-          assert.equal(JSON.stringify(state).split(partialText).length - 1, 1, "Continuation lost/duplicated accepted text");
+          assert.ok(current.content.includes(continueMarker), "Partial response was replayed without user input");
+          sequence.push("explicit-continuation", "search-tool");
           response.writeHead(200, { "content-type": "application/vnd.amazon.eventstream" });
           response.end(frame("toolUseEvent", { toolUseId: searchId, name: "web_search", input: JSON.stringify({ query: searchQuery }), stop: true }));
           return;
@@ -431,7 +432,7 @@ async function qualify() {
     const privateStatus = async (name = "default") =>
       JSON.parse(await checked(cmd("auth", ["status", "--account", name, "--json"]), "Private credential status"));
     const beforeImport = await privateStatus();
-    assert.equal(beforeImport.authFile, path.join(data, "auth.sqlite3"));
+    assert.equal(beforeImport.authFile, path.join(data, "accounts.sqlite3"));
     assert.equal(beforeImport.loggedIn, false, "Inherited API key was accepted");
     const sourceDb = path.join(callerHome, ".local/share/kiro-cli/data.sqlite3");
     await mkdir(path.dirname(sourceDb), { recursive: true });
@@ -506,18 +507,23 @@ async function qualify() {
     Object.assign(report.providerSetup, { ordinaryInputsVisible: true, oidcRegistrationFailureIdentified: true, settingsLoginModelVisible: true });
     const listing = JSON.parse(await checked(cmd("models", ["--account", "default", "--json"]), "Default account catalog"));
     assert.equal(listing.account, "default");
-    assert.deepEqual(listing.providers.map(({ provider }) => provider), ["kiro-http"]);
-    assert.deepEqual(listing.providers[0].models.map(({ id }) => id), ["auto", "fixture-alternate"]);
+    assert.deepEqual(listing.providers.map(({ provider, models }) => [provider, models.map(({ id }) => id)]), [
+      ["kiro-default-portablealternative", ["auto", "fixture-alternate"]],
+      ["kiro-default-portableselected", ["auto", "fixture-named"]],
+    ]);
+    const reasoning = listing.providers[0].models.find(({ id }) => id === "fixture-alternate").thinking;
+    assert.equal(reasoning.defaultLevel, "low");
+    assert.equal(reasoning.requiresEffort, true);
     await checked(cmd("auth", ["logout"]), "Default logout");
     await checked(cmd("auth", ["import-cli", "--account", account]), "Named credential import");
     const named = await privateStatus(account);
     assert.equal(named.kind, "social");
-    assert.equal(named.authFile, path.join(data, "accounts", `${account}.sqlite3`));
+    assert.equal(named.authFile, beforeImport.authFile);
     assert.equal((await privateStatus()).loggedIn, false, "Named import changed the default account");
     assert.equal(await digest(sourceDb), sourceHash, "Named import modified the original store");
     const profiles = JSON.parse(await checked(cmd("auth", ["profiles", "--account", account, "--json"]), "Assigned named profiles"));
     assert.equal(profiles.complete, true);
-    assert.equal(profiles.selectedArn, otherProfileArn);
+    assert.equal(profiles.selectedArn, null, "CLI import must not select an unverified profile");
     assert.deepEqual(profiles.profiles.map(({ arn }) => arn).sort(), [otherProfileArn, selectedProfileArn].sort());
     const selected = JSON.parse(await checked(cmd("auth", ["profile", "--account", account, "--profile", selectedProfileArn, "--json"]), "Explicit named profile selection"));
     assert.equal(selected.arn, selectedProfileArn);
@@ -546,8 +552,10 @@ async function qualify() {
     assert.ok(proxyConnects > connectsBeforeStart, "Native catalog refresh did not contact Kiro");
     assert.ok(liveModels.some(({ id }) => id === `${pinnedProvider}/fixture-named`));
     const alternate = liveModels.find(({ id }) => id === "kiro-http/fixture-alternate");
-    assert.deepEqual(alternate?.thinkingOptions?.map(({ id }) => id), ["auto", "low", "high"]);
-    assert.equal(alternate.defaultThinkingOptionId, "low");
+    // PSESS forwards the OMP picker (Auto, Off, then advertised efforts).
+    // Its current slider value is session-specific, not Kiro's schema default.
+    assert.deepEqual(alternate?.thinkingOptions?.map(({ id }) => id), ["auto", "off", "low", "high"]);
+    assert.deepEqual(alternate.thinkingOptions.filter((option) => option.isDefault).map(({ id }) => id), [alternate.defaultThinkingOptionId]);
     const allowed = new Set(listed.targets.map(({ provider }) => provider));
     allowed.add("kiro-http");
     assert.ok(liveModels.every(({ id }) => allowed.has(id.split("/")[0])), "Native catalog exposed an unrelated provider");
@@ -563,22 +571,32 @@ async function qualify() {
     report.phase = "real OMP generation and recovery";
     const result = JSON.parse(await checked(cmd("paseo", ["--", "run", `${promptMarker}: write the requested file and perform the requested Kiro search.`, "--provider", "kiro-http", "--model", `${pinnedProvider}/fixture-named`, "--mode", "full", "--cwd", workspace, "--wait-timeout", "240s", "--json"], { timeout: 270000 }), "Passession OMP run with pinned named profile"));
     if (fixtureFailure) throw fixtureFailure;
-    assert.equal(result.status, "completed", "Real OMP session did not complete");
+    assert.equal(result.status, "error", "A partial response must stop the turn, not retry it");
+    assert.equal(generations, 3);
     assert.equal(result.provider, "kiro-http");
-    const logs = () => checked(cmd("paseo", ["--", "agent", "logs", result.agentId, "--filter", "text"]), "Persisted transcript");
-    const transcript = await logs();
-    assert.equal(transcript.split(finalText).length - 1, 1, "Final response missing or duplicated");
-    assert.equal(transcript.split(partialText).length - 1, 1, "Partial text missing or duplicated");
+    const replies = async () => {
+      const rows = JSON.parse(await checked(cmd("paseo", ["--", "agent", "logs", result.agentId, "--filter", "assistant_message", "--json"]), "Persisted transcript"));
+      // Passession adds a separate error row quoting the partial reply.
+      const errors = rows.filter(({ text }) => text.startsWith("[System Error]"));
+      assert.equal(errors.length, 1, "Expected only the interrupted turn to fail");
+      assert.match(errors[0].text, /Kiro did not finish the partial response\. It was not replayed\./);
+      return rows.filter((row) => row !== errors[0]).map(({ text }) => text).join("");
+    };
+    assert.equal(await replies(), partialText, "Expected exactly one interrupted response");
+    const continued = JSON.parse(await checked(cmd("paseo", ["--", "send", result.agentId, continueMarker, "--json"], { timeout: 90000 }), "Explicit continuation"));
+    if (fixtureFailure) throw fixtureFailure;
+    assert.equal(continued.status, "completed", "Explicit continuation did not complete");
+    assert.equal(await replies(), partialText + finalText, "Partial or final response missing or duplicated");
     assert.equal(await readFile(outputFile, "utf8"), guardedText);
-    assert.deepEqual(sequence, ["503", "write", "partial-disconnect", "search-tool", "search", "final"]);
+    assert.deepEqual(sequence, ["503", "write", "partial-disconnect", "explicit-continuation", "search-tool", "search", "final"]);
     report.phase = "restart and persisted session resume";
     const beforeRestart = catalogProfiles.length;
     await stop();
     await start();
-    assert.ok((await logs()).includes(finalText), "Daemon restart lost persisted history");
+    assert.equal(await replies(), partialText + finalText, "Daemon restart changed persisted history");
     const resumed = JSON.parse(await checked(cmd("paseo", ["--", "send", result.agentId, resumeMarker, "--json"], { timeout: 90000 }), "Resume OMP conversation"));
     assert.equal(resumed.status, "completed");
-    assert.ok((await logs()).includes("KIRO_PORTABLE_RESUME_OK"), "Resumed response not persisted");
+    assert.equal(await replies(), partialText + finalText + "KIRO_PORTABLE_RESUME_OK", "Resumed response not persisted");
     assert.equal(generations, 6); assert.equal(searches, 1);
     assert.equal(catalogProfiles.length, beforeRestart, "Restart/resume did not reuse the extension's verified offline catalog");
     assert.equal(quotaRequests, 1, "Pinned generation queried quotas to choose a different profile");
@@ -592,6 +610,20 @@ async function qualify() {
     assert.ok(!commandNames.includes("kiro-login"), "Shared Passession chat exposed an identity command");
     assert.equal(generations, generationsBeforeCommands, "Listing extension commands generated a turn");
     report.extensionCommands = { listed: commandNames.filter((name) => /^kiro(?:-|$)/.test(name)), generationRequests: 0 };
+    report.phase = "refresh a new account in the open OMP session";
+    await checked(cmd("auth", ["import-cli", "--account", "added"]), "Additional account import");
+    await checked(cmd("models", ["--account", "added", "--json"]), "Additional account models");
+    const beforeSwitch = proxyConnects;
+    await withPrivateDaemon(port, async (request) => {
+      for (const model of ["kiro-added-portablealternative/fixture-alternate", `${pinnedProvider}/fixture-named`]) {
+        const switched = await request("set_agent_model_request", { agentId: result.agentId, model });
+        assert.equal(switched.accepted, true, switched.error ?? "Open session rejected the refreshed model");
+      }
+    });
+    assert.equal(proxyConnects, beforeSwitch, "Switching cached models triggered online discovery");
+    assert.equal(generations, generationsBeforeCommands);
+    await checked(cmd("auth", ["logout", "--account", "added"]), "Additional account logout");
+    assert.equal((await privateStatus(account)).loggedIn, true);
     report.phase = "owned cleanup and bundle integrity";
     await stop(); cleanStop = true;
     await checked(cmd("stop"), "Idempotent stop");
@@ -603,10 +635,10 @@ async function qualify() {
     await assert.rejects(readdir(path.join(data, "catalogs")), { code: "ENOENT" });
     assert.deepEqual(await inventory(bundle), pristine, "Runtime modified or added bundle files");
     assert.equal(violations.length, 0, "Unapproved proxy destination attempted");
-    report.chain = { provider: "kiro-http", engine: "omp", generations, requestedModel: "fixture-named", selectedModels: observedModels, sequence, retryCadence: cadence, realTools: ["write", "web_search"], completedWriteNotRepeated: true, persistedResume: true, fileSHA256: createHash("sha256").update(guardedText).digest("hex") };
+    report.chain = { provider: "kiro-http", engine: "omp", generations, requestedModel: "fixture-named", selectedModels: observedModels, sequence, retryCadence: cadence, realTools: ["write", "web_search"], completedWriteNotRepeated: true, partialNotReplayed: true, persistedResume: true, fileSHA256: createHash("sha256").update(guardedText).digest("hex") };
     report.transport = { backend: "WinHTTP/SSPI", mode: "manual", untrustedTlsRejected: true, approvedCaAccepted: true, upstreamSockets: "loopback only" };
     report.quota = { used: balance.used, limit: balance.limit, remaining: balance.remaining, requests: quotaRequests };
-    report.catalog = { requests: catalogProfiles.length, models: scopedModels, explicitRefreshVerified: true, passiveUpstreamRequests: 0 };
+    report.catalog = { requests: catalogProfiles.length, models: scopedModels, explicitRefreshVerified: true, openSessionRefresh: true, passiveUpstreamRequests: 0 };
     report.profileRouting = { availableProfiles: profiles.profiles.length, pinnedProvider, namedAccountIsolated: true, defaultCatalogVerified: true };
     report.webSearch = { requests: searches, citationAndQuotationLimitPreserved: true, returnedSourcesFetched: 0 };
     report.applicationProxyViolations = { count: violations.length };

@@ -381,7 +381,7 @@ async function authAccount(validate) {
     throw new Error("Each login has an account name. Pass --account NAME when not running in a terminal.");
   const { text, isCancel } = await import("@clack/prompts");
   const value = await text({
-    message: 'Account name (use "default" for the legacy store)',
+    message: 'Account name (for example, "default" or "work")',
     validate: (input) => {
       try {
         validate(input.trim());
@@ -491,7 +491,7 @@ async function start(state, flags) {
       // supervisor to this launcher; the proxy closes only after it exits.
       // Keep the listener and browser UI policy pinned across supervisor worker restarts.
       const daemon = spawn(daemonExecutable, ["daemon", "run", "--home", state.home, "--no-tray"], {
-        env: { ...nativeEnv(env), PASEO_LISTEN: `127.0.0.1:${port}`, PASEO_WEB_ENABLED: "false" },
+        env: { ...nativeEnv(env), PSESS_LISTEN: `127.0.0.1:${port}`, PSESS_WEB_ENABLED: "false" },
         stdio: ["ignore", "inherit", "inherit"],
         windowsHide: false,
       });
@@ -609,11 +609,11 @@ async function launchApp(state) {
   // launch would be forwarded to that other window and its daemon.
   if (foreign.length)
     throw new Error(
-      `Another Paseo Sessions desktop app is open (PID ${foreign.join(", ")}). Close it, then run app.cmd. No process was stopped.`,
+      `Another Passession desktop app is open (PID ${foreign.join(", ")}). Close it, then run app.cmd. No process was stopped.`,
     );
   const app = spawn(appExecutable, [], {
     cwd: path.dirname(appExecutable),
-    env: { ...nativeEnv(runtimeEnv(state)), PASEO_GUI_STATE_DIR: state.guiDir },
+    env: { ...nativeEnv(runtimeEnv(state)), PSESS_GUI_STATE_DIR: state.guiDir },
     detached: true,
     stdio: "ignore",
     windowsHide: false,
@@ -838,10 +838,10 @@ export async function main(argv = process.argv.slice(2)) {
       return 0;
     }
     if ((operation === "login" || operation === "auth import-cli") && values.account === undefined) {
-      const { kiroAccountAuthFile } = await import(
+      const { validateKiroAccount } = await import(
         pathToFileURL(path.join(pluginRoot, "server/accounts.mjs")).href
       );
-      const account = await authAccount((name) => kiroAccountAuthFile(name, { authFile: state.authFile }));
+      const account = await authAccount(validateKiroAccount);
       args = [...args, "--account", account];
     }
     if (operation === "auth import-cli" && values.database === undefined)

@@ -17,13 +17,13 @@ test('cache only app and daemon ZIPs that match the pinned source and inventory 
     const bytes = Buffer.from(`an upstream component: ${id}`);
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     components[id] = { id, target: 'windows-x64', identity: { version: '1.0.0', sourceSha: source.commit, inputHash: 'a'.repeat(64), abiVersion: 1 }, artifact: { format: 'zip', sha256, size: bytes.length }, executable: `${id}.exe`, executableSha256: 'd'.repeat(64), requires: {} };
-    await writeFile(path.join(root, `Paseo-Component-${id}-1.0.0-windows-x64.zip`), bytes);
+    await writeFile(path.join(root, `PSESS-Component-${id}-1.0.0-windows-x64.zip`), bytes);
   }
   await writeFile(path.join(root, 'components-windows-x64.json'), JSON.stringify({ components }));
   const pins = await collectComponents(source, root, cache);
   assert.equal(pins.passessionDaemon.commit, source.commit);
   assert.equal(await readFile(path.join(cache, `passessionDaemon-${components.daemon.artifact.sha256}.zip`), 'utf8'), 'an upstream component: daemon');
   await assert.rejects(collectComponents({ ...source, commit: 'f'.repeat(40) }, root, cache), /source\/target/);
-  await writeFile(path.join(root, 'Paseo-Component-app-1.0.0-windows-x64.zip'), 'changed app');
+  await writeFile(path.join(root, 'PSESS-Component-app-1.0.0-windows-x64.zip'), 'changed app');
   await assert.rejects(collectComponents(source, root, cache), /digest or size/);
 });

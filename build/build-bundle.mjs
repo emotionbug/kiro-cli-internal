@@ -590,8 +590,14 @@ async function passessionDaemonIdentity(directory) {
     throw new Error(`Desktop runtime descriptor differs from the pinned daemon: ${identity.root}`);
   return { ...identity, installationKind: "standalone-archive" };
 }
-// Static ESM import closure from package entries. Relative modules must exist inside the package;
-// bare specifiers must be host-provided (Node/Bun builtins, OMP's @oh-my-pi/pi-ai). Fail closed.
+// Only the extension API and the plugin's lazy compaction imports come from OMP.
+const ompHostModules = new Set([
+  "@oh-my-pi/pi-ai",
+  "@oh-my-pi/pi-agent-core/compaction",
+  "@oh-my-pi/pi-coding-agent/config/compaction-threshold",
+  "@oh-my-pi/pi-coding-agent/config/settings",
+  "@oh-my-pi/pi-coding-agent/session/context-settings",
+]);
 async function moduleClosure(root, entries) {
   const files = new Set();
   const hostModules = new Set();
@@ -604,6 +610,7 @@ async function moduleClosure(root, entries) {
       throw error;
     });
     files.add(name);
+    if (name.endsWith(".json")) continue;
     for (const match of text.matchAll(
       /\bfrom\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|^\s*import\s*["']([^"']+)["']/gm,
     )) {
@@ -613,7 +620,7 @@ async function moduleClosure(root, entries) {
         if (resolved.startsWith("../"))
           throw new Error(`Plugin module escapes its package: ${name} -> ${specifier}`);
         queue.push(resolved);
-      } else if (/^(?:node|bun):/.test(specifier) || specifier === "@oh-my-pi/pi-ai") {
+      } else if (/^(?:node|bun):/.test(specifier) || ompHostModules.has(specifier)) {
         hostModules.add(specifier);
       } else {
         throw new Error(`Plugin OMP closure imports an unbundled package: ${name} -> ${specifier}`);
@@ -667,7 +674,7 @@ async function selectPassessionComponents() {
     throw new Error("Component input JSON must contain both passessionApp and passessionDaemon only.");
   const { passessionApp: app, passessionDaemon: daemon } = pins;
   const expected = source ?? inputs.assets.passessionDaemon;
-  for (const [pin, id, executable] of [[app, "app", "paseo_sessions.exe"], [daemon, "daemon", "paseo.exe"]]) {
+  for (const [pin, id, executable] of [[app, "app", "psess-sessions.exe"], [daemon, "daemon", "psess.exe"]]) {
     if (pin?.repository !== expected?.repository || pin?.commit !== expected?.commit ||
         !/^[a-f0-9]{40}$/.test(pin?.commit ?? "") || !pin.version || pin.version !== daemon?.version ||
         (source && pin.url !== `${source.repository}/tree/${source.commit}`) ||
@@ -837,9 +844,9 @@ try {
   // Upstream executables are shipped unmodified; their direct DLL imports are recorded, not shimmed.
   const nativeRuntimeImports = [];
   for (const relative of [
-    "runtime/passession/paseo.exe",
-    "runtime/passession-app/paseo_sessions.exe",
-    "runtime/passession-app/runtime/paseo.exe",
+    passessionDaemon.executable,
+    passessionApp.executable,
+    passessionAppDaemon.executable,
     "runtime/omp/omp.exe",
   ]) {
     const executable = path.join(output, relative);
@@ -865,7 +872,7 @@ try {
     });
   }
   const desktopImports = nativeRuntimeImports.find(
-    (item) => item.path === "runtime/passession-app/paseo_sessions.exe",
+    (item) => item.path === passessionApp.executable,
   ).importedDlls;
   const desktopRequiresMediaFoundation = desktopImports.some((name) =>
     /^(?:mfplat|mf|mfreadwrite)\.dll$/.test(name),
@@ -885,7 +892,21 @@ try {
   const pluginClosure = await moduleClosure(source, pluginEntries);
   const pluginShipped = (name) =>
     pluginClosure.files.has(name) || /^(?:docs\/|LICENSE$|README\.md$)/.test(name);
-  await copyTree(source, plugin, pluginShipped);
+  // The pinned plugin still speaks the pre-PSESS private catalog protocol.
+  // Match the daemon's command handshake without enabling online discovery.
+  const catalogProtocol = [
+    ["PASEO_OMP_CATALOG_COMMAND", "PSESS_OMP_CATALOG_COMMAND"],
+    ["paseo-catalog-", "psess-catalog-"],
+    ["PASEO_COMMAND_RESULT ", "PSESS_COMMAND_RESULT "],
+  ];
+  let extension = await readFile(path.join(source, "index.js"), "utf8");
+  for (const [oldName, newName] of catalogProtocol) {
+    if (!extension.includes(oldName) || extension.indexOf(oldName) !== extension.lastIndexOf(oldName))
+      throw new Error(`Review changed upstream catalog protocol: ${oldName}`);
+    extension = extension.replace(oldName, newName);
+  }
+  await copyTree(source, plugin, (name) => name !== "index.js" && pluginShipped(name));
+  await writeFile(path.join(plugin, "index.js"), extension);
   const {
     scripts,
     devDependencies,
@@ -902,6 +923,7 @@ try {
       .map((file) => file.path)
       .filter((name) => !pluginShipped(name)),
     modifications: [
+      ...catalogProtocol.map(([from, to]) => `index.js: ${from} -> ${to} (Passession private catalog protocol)`),
       "Only the closure of the OMP extension, administrative CLI and private device-login helper, with docs, README and LICENSE, is shipped; setup.mjs, tests and development files are omitted",
       "package.json: removed scripts, devDependencies and the publish file list; @oh-my-pi/pi-ai remains a host-supplied optional peer",
     ],
@@ -965,13 +987,13 @@ try {
     "runtime/git/bin/bash.exe",
     "runtime/git/cmd/git.exe",
     "runtime/proxy/kiro-proxy.exe",
-    "runtime/passession/paseo.exe",
+    passessionDaemon.executable,
     "runtime/passession/LICENSE",
     "runtime/passession/THIRD-PARTY-NOTICES.txt",
-    "runtime/passession-app/paseo_sessions.exe",
+    passessionApp.executable,
     "runtime/passession-app/LICENSE",
     "runtime/passession-app/THIRD-PARTY-NOTICES.txt",
-    "runtime/passession-app/runtime/paseo.exe",
+    passessionAppDaemon.executable,
     "runtime/passession-app/runtime/desktop-runtime.json",
     "runtime/omp/omp.exe",
     "app/plugin/omp-kiro/index.js",
@@ -979,6 +1001,7 @@ try {
     "app/plugin/omp-kiro/setup-device.mjs",
     "app/plugin/omp-kiro/server/auth.mjs",
     "app/plugin/omp-kiro/server/model-catalog.mjs",
+    "app/plugin/omp-kiro/server/context-pricing.json",
     "app/plugin/omp-kiro/server/http.mjs",
     "app/plugin/omp-kiro/server/usage.mjs",
     "app/node_modules/@clack/prompts/package.json",

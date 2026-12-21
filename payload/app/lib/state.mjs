@@ -25,8 +25,8 @@ export const pluginSetupDevice = path.join(pluginRoot, "setup-device.mjs");
 export const pluginProjection = path.join(pluginRoot, "BUNDLE-PROJECTION.json");
 export const nodeExecutable = path.join(bundleRoot, "runtime/node/node.exe");
 export const profileId = "kiro-http";
-export const daemonExecutable = path.join(bundleRoot, "runtime/passession/paseo.exe");
-export const appExecutable = path.join(bundleRoot, "runtime/passession-app/paseo_sessions.exe");
+export const daemonExecutable = path.join(bundleRoot, "runtime/passession/psess.exe");
+export const appExecutable = path.join(bundleRoot, "runtime/passession-app/psess-sessions.exe");
 export const ompExecutable = path.join(bundleRoot, "runtime/omp/omp.exe");
 export const ompNetworkPolicy = path.join(bundleRoot, "app/omp-network-policy.json");
 export const trustedOmpArgs = () => ["--trusted-extension", pluginExtension, "--config", ompNetworkPolicy];
@@ -215,8 +215,10 @@ export async function initialize(dataDir) {
     if (info && (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1))
       throw new Error(`Private Kiro auth file must be an unlinked regular file: ${file}`);
   }
-  const authFile = path.join(root, "auth.sqlite3");
-  for (const suffix of ["", "-journal", "-wal", "-shm"]) await checkAuthFile(authFile + suffix);
+  const authFile = path.join(root, "accounts.sqlite3");
+  // The plugin also opens and migrates the old default and per-account stores.
+  for (const file of [authFile, path.join(root, "auth.sqlite3"), path.join(root, "auth.sqlite")])
+    for (const suffix of ["", "-journal", "-wal", "-shm"]) await checkAuthFile(file + suffix);
   await checkAuthFile(path.join(root, "usage-cache.json"));
   const accounts = path.join(root, "accounts");
   for (const name of await readdir(accounts)) {
@@ -320,7 +322,7 @@ export function runtimeEnv(state, env = process.env) {
       : condaPrefix && path.isAbsolute(condaPrefix)
         ? condaPrefix
         : null;
-  // PASEO_* includes PASEO_PASSWORD/PASEO_LISTEN/PASEO_HOST: an inherited value
+  // PSESS_* includes PSESS_PASSWORD/PSESS_LISTEN/PSESS_HOST: an inherited value
   // would override this daemon's stored password or select another daemon. The
   // private CLI and desktop app authenticate with the home's local credential.
   // PI_ and OMP_ can override config overlays, paths and proxy routing. Kiro's
@@ -328,7 +330,7 @@ export function runtimeEnv(state, env = process.env) {
   const clean = Object.fromEntries(
     entries.filter(
       ([key]) =>
-        !/^(?:PATH$|NO_PROXY$|PASEO_|PI_|OMP_|KIRO_API_(?:KEY|REGION)$|KIRO_INTERNAL_DATA_DIR$|NODE_OPTIONS$|BUN_OPTIONS$|BUN_BE_BUN$)/i.test(
+        !/^(?:PATH$|NO_PROXY$|PSESS_|PASEO_|PI_|OMP_|KIRO_API_(?:KEY|REGION)$|KIRO_INTERNAL_DATA_DIR$|NODE_OPTIONS$|BUN_OPTIONS$|BUN_BE_BUN$)/i.test(
           key,
         ),
     ),
@@ -346,7 +348,7 @@ export function runtimeEnv(state, env = process.env) {
       path.join(bundleRoot, "runtime/git/usr/bin"),
       ...(!activePython ? [inheritedPath] : []),
     ].join(path.delimiter),
-    PASEO_HOME: state.home,
+    PSESS_HOME: state.home,
     NO_PROXY: noProxy,
     no_proxy: noProxy,
     NODE_OPTIONS: `--max-old-space-size=${state.config.nodeHeapMb}`,

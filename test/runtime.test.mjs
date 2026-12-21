@@ -55,7 +55,7 @@ const fixtureState = () => {
     root,
     home: path.join(root, "passession"),
     ompDir: path.join(root, "omp"),
-    authFile: path.join(root, "auth.sqlite3"),
+    authFile: path.join(root, "accounts.sqlite3"),
     config: { nodeHeapMb: 192 },
   };
 };
@@ -70,7 +70,7 @@ test("state initializes missing parents and preserves existing private configura
   await save(first.configFile, first.config);
   const second = await initialize(root);
   assert.equal(second.config.port, 19431);
-  assert.equal(second.authFile, path.join(root, "auth.sqlite3"));
+  assert.equal(second.authFile, path.join(root, "accounts.sqlite3"));
   assert.equal(second.home, path.join(root, "passession"));
   assert.equal(second.ompDir, path.join(root, "omp"));
   if (process.platform !== "win32") assert.equal((await stat(root)).mode & 0o777, 0o700);
@@ -130,6 +130,12 @@ test("private Kiro credentials, SQLite sidecars and usage cache cannot follow ex
   const external = path.join(parent, "external");
   await writeFile(external, "unrelated");
   for (const relative of [
+    "accounts.sqlite3",
+    "accounts.sqlite3-wal",
+    "accounts.sqlite3-shm",
+    "accounts.sqlite3-journal",
+    "auth.sqlite",
+    "auth.sqlite-wal",
     "auth.sqlite3",
     "auth.sqlite3-shm",
     "accounts/team.sqlite3",
@@ -175,11 +181,14 @@ test("mixed-case inherited environment cannot escape the private runtime or sele
     Path: "inherited-tools",
     HOME: "caller-git-home",
     USERPROFILE: "caller-windows-home",
-    pAsEo_HoMe: "foreign",
-    paseo_host: "remote",
-    PASEO_PASSWORD: "foreign-daemon-password",
-    Paseo_Listen: "0.0.0.0:1",
-    paseo_web_enabled: "true",
+    pAsEo_HoMe: "legacy-foreign",
+    PASEO_PASSWORD: "legacy-foreign-daemon-password",
+    pSeSs_HoMe: "foreign",
+    psess_host: "remote",
+    PSESS_PASSWORD: "foreign-daemon-password",
+    Psess_Listen: "0.0.0.0:1",
+    psess_web_enabled: "true",
+    PSESS_GUI_STATE_DIR: "foreign",
     Pi_Config_Dir: "foreign",
     pi_coding_agent_dir: "foreign",
     pi_Config_Files: "foreign-overlay",
@@ -203,10 +212,10 @@ test("mixed-case inherited environment cannot escape the private runtime or sele
   );
   assert.ok(env.PATH.endsWith(path.delimiter + "inherited-tools"));
   assert.deepEqual(
-    Object.keys(env).filter((key) => /^paseo_/i.test(key)),
-    ["PASEO_HOME"],
+    Object.keys(env).filter((key) => /^(?:psess|paseo)_/i.test(key)),
+    ["PSESS_HOME"],
   );
-  assert.equal(env.PASEO_HOME, state.home);
+  assert.equal(env.PSESS_HOME, state.home);
   assert.equal(env.OMP_KIRO_AUTH_FILE, state.authFile);
   assert.equal(env.OMP_KIRO_MODEL_CATALOG_FILE, undefined);
   assert.equal(env.omp_kiro_model_catalog_file, undefined);
@@ -559,7 +568,7 @@ test("desktop app settings disable automatic daemon startup", () => {
 test("desktop single-instance detection parses only matching tasklist rows", () => {
   assert.deepEqual(
     tasklistPids(
-      '"paseo_sessions.exe","4242","Console","1","120,000 K"\r\n"paseo_sessions.exe","77","Console","1","1 K"\r\n',
+      '"psess-sessions.exe","4242","Console","1","120,000 K"\r\n"psess-sessions.exe","77","Console","1","1 K"\r\n',
     ),
     [4242, 77],
   );

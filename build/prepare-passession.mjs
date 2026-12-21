@@ -18,7 +18,7 @@ export async function preparePassession(source, cache) {
   const plan = JSON.parse(await readFile(planPath, 'utf8'));
   if (plan.sourceSha !== source.commit || !['beta', 'stable'].includes(plan.channel)) throw Error('Component plan source or channel mismatch');
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'passession-src-'));
-  const env = { ...process.env, PASEO_BUILD_SOURCE_SHA: source.commit, PASEO_NATIVE_RELEASE: '1', PASEO_UPDATE_REPOSITORY: 'emotionbug/Passession', PASEO_RELEASE_CHANNEL: plan.channel };
+  const env = { ...process.env, PSESS_BUILD_SOURCE_SHA: source.commit, PSESS_NATIVE_RELEASE: '1', PSESS_UPDATE_REPOSITORY: 'emotionbug/Passession', PSESS_RELEASE_CHANNEL: plan.channel };
   const run = (bin, args) => {
     const result = spawnSync(bin, args, { cwd, env, stdio: 'inherit', shell: false });
     if (result.error) throw result.error;
@@ -44,7 +44,7 @@ export async function collectComponents(source, directory, cache) {
   for (const [key, id] of [['passessionApp', 'app'], ['passessionDaemon', 'daemon']]) {
     const { target: platform, identity, artifact, executable, executableSha256, requires, id: componentId } = components[id];
     if (platform !== target || componentId !== id || identity.sourceSha !== source.commit || !/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(identity.version) || artifact.format !== 'zip' || !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw Error(`Mismatched ${id} component source/target`);
-    const zip = path.join(directory, `Paseo-Component-${id}-${identity.version}-${target}.zip`);
+    const zip = path.join(directory, `PSESS-Component-${id}-${identity.version}-${target}.zip`);
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(zip)) hash.update(chunk);
     if (hash.digest('hex') !== artifact.sha256 || (await stat(zip)).size !== artifact.size) throw Error(`Mismatched ${id} ZIP digest or size`);

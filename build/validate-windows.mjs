@@ -53,9 +53,9 @@ function execute(relative, args, timeout = 30000) {
     APPDATA: path.join(home, "AppData/Roaming"),
     LOCALAPPDATA: path.join(home, "AppData/Local"),
     XDG_STATE_HOME: path.join(home, ".local/state"),
-    PASEO_HOME: path.join(home, ".paseo"),
+    PSESS_HOME: path.join(home, ".psess"),
     PI_CODING_AGENT_DIR: path.join(home, "omp-agent"),
-    OMP_KIRO_AUTH_FILE: path.join(home, "auth.sqlite3"),
+    OMP_KIRO_AUTH_FILE: path.join(home, "accounts.sqlite3"),
     OMP_KIRO_TRANSPORT: "http",
     OMP_KIRO_DISCOVERY: "manual",
     NO_COLOR: "1",
@@ -113,7 +113,7 @@ async function passessionIdentity(relativeRoot) {
   const identity = await componentDescriptor(relativeRoot, pin);
   assert.equal(identity.sha256, provenance.executableSha256, `${identity.executable}: provenance digest`);
   const version = execute(identity.executable, ["--version"]);
-  assert.equal(version, `paseo ${pin.version}`);
+  assert.equal(version, `psess ${pin.version}`);
   assert.match(execute(identity.executable, ["--help"]), /\bdaemon\b/);
   return { ...identity, installationKind: "standalone-archive", version };
 }
@@ -125,12 +125,12 @@ try {
   const descriptor = JSON.parse(
     await readFile(path.join(root, "runtime/passession-app/runtime/desktop-runtime.json"), "utf8"),
   );
-  assert.equal(descriptor.executable, "paseo.exe", "Desktop descriptor must name the bundled daemon");
+  assert.equal(descriptor.executable, inputs.passessionDaemon.executable, "Desktop descriptor must name the bundled daemon");
   const desktop = await componentDescriptor("runtime/passession-app", inputs.passessionApp);
   // No component inventory: the client must run in its non-component mode, never self-update.
   for (const entry of await readdir(path.join(root, "runtime/passession-app")))
     assert.ok(
-      !/^(?:components\.json|tailnet|update-helper|paseo_tailscale\.dll|passession-update-helper\.exe)$/i.test(
+      !/^(?:components\.json|tailnet|update-helper|psess_tailscale\.dll|passession-update-helper\.exe)$/i.test(
         entry,
       ),
       `Component-inventory member shipped: ${entry}`,
