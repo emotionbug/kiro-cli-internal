@@ -75,7 +75,7 @@ jobs:
               -not $report.profileRouting.namedAccountIsolated -or -not $report.profileRouting.defaultCatalogVerified -or
               -not $report.providerSetup.availableWithoutModels -or -not $report.providerSetup.cancelledAtFirstPrompt -or
               -not $report.providerSetup.ordinaryInputsVisible -or -not $report.providerSetup.oidcRegistrationFailureIdentified -or
-              -not $report.providerSetup.settingsLoginModelVisible -or
+              -not $report.providerSetup.settingsLoginModelVisible -or -not $report.providerSetup.modelsWithoutDefault -or
               $report.providerSetup.upstreamConnections -ne 0 -or
               -not $report.catalog.explicitRefreshVerified -or $report.catalog.passiveUpstreamRequests -ne 0 -or
               $report.extensionCommands.listed -notcontains 'kiro-models' -or $report.extensionCommands.listed -contains 'kiro-login' -or
@@ -85,8 +85,9 @@ jobs:
             throw 'Qualification report or manifest does not satisfy the native OMP release contract'
           }
           $recipe = Get-Content -LiteralPath 'build/inputs.json' -Raw | ConvertFrom-Json
-          if ($manifest.native.plugin.patchSha256 -ne (Get-FileHash 'build/omp-kiro.patch' -Algorithm SHA256).Hash) {
-            throw 'Qualified Kiro extension patch differs from the release recipe'
+          if ($manifest.native.plugin.commit -ne $recipe.assets.plugin.commit -or
+              $manifest.native.plugin.version -ne $recipe.assets.plugin.version) {
+            throw 'Qualified Kiro extension differs from the upstream source pin'
           }
           if ($recipe.passessionSource) {
             foreach ($pin in @($manifest.inputs.passessionDaemon, $manifest.inputs.passessionApp)) {

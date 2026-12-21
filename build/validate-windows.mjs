@@ -165,7 +165,7 @@ try {
   assert.equal(pluginManifest.version, inputs.plugin.version);
   assert.deepEqual(pluginManifest.omp?.extensions, ["./index.js"]);
   const projection = JSON.parse(await readFile(path.join(plugin, "BUNDLE-PROJECTION.json"), "utf8"));
-  assert.equal(projection.upstream.commit, inputs.plugin.commit);
+  assert.deepEqual(projection.upstream, inputs.plugin);
   assert.deepEqual(projection.entries, ["index.js", "auth-cli.mjs", "setup-device.mjs"]);
   const pluginModules = (await readdir(path.join(plugin, "server")))
     .filter((name) => name.endsWith(".mjs"))

@@ -8,7 +8,7 @@
 |---|---|
 | Passession 앱·Rust 데몬/CLI | 0.13.82 (`psess-sessions.exe`·`psess.exe`) |
 | OMP | 19.8.6 |
-| `omp-kiro` HTTP 확장 | 0.9.1 (`3cee11a`, PSESS의 열린 대화 모델 갱신 및 리전별 프로필 자동 조회 패치 적용) |
+| `omp-kiro` HTTP 확장 | 0.9.2 (`344de06` 원본 코드) |
 | Node.js | 26.13.1 LTS |
 | Python 표준 라이브러리 | 3.15.2 |
 | ripgrep / jq | 15.2.0 / 1.8.2 |
@@ -54,7 +54,7 @@ omp.cmd --model kiro-http/auto
 
 **계정과 AWS 프로필은 다릅니다.** `--account work`는 이 PC의 로그인 이름입니다. 기존 0.6.x 로그인은 `default`이며 이름을 바꾸거나 DB를 복사할 필요가 없습니다. `login`·`import-cli`에서 이름을 생략하면 터미널에서는 질문하고 비대화형 실행에는 `--account`가 필요합니다. 같은 이름으로 다시 로그인하면 그 계정의 자격 증명을 바꿉니다.
 
-모델 갱신에 기본 프로필 지정은 필요하지 않습니다. 한 리전의 조회가 실패하면 모든 페이지를 확인한 다른 리전의 프로필만 사용합니다. 다음 모델 갱신 때 불완전한 목록을 다시 조회합니다. 이전에 확인한 전체 목록과 기본 프로필 선택을 일부 결과로 덮어쓰지 않습니다. 기본 프로필을 바꾸는 `auth.cmd profile --account work --profile "ARN 또는 고유 이름"`은 전체 조회가 성공해야 합니다.
+모델 갱신에 기본 프로필 지정은 필요하지 않습니다. 로그인 화면에 여러 프로필이 표시되면 **No default**를 선택해 기본값 없이 모두 사용할 수 있습니다. 한 리전의 조회가 실패하면 모든 페이지를 확인한 다른 리전의 프로필만 사용합니다. 다음 모델 갱신 때 불완전한 목록을 다시 조회합니다. 이전에 확인한 전체 목록과 기본 프로필 선택을 일부 결과로 덮어쓰지 않습니다. 기본 프로필을 바꾸는 `auth.cmd profile --account work --profile "ARN 또는 고유 이름"`은 전체 조회가 성공해야 합니다.
 
 `OMP catalog refresh command exited with status 1`이 뜨면 같은 데이터 경로에서 CMD는 `models.cmd --omp-json >NUL`, PowerShell은 `.\models.cmd --omp-json > $null`을 실행하세요. 오류 출력에 계정별 리전과 HTTP 상태·시간 초과·TLS 등 실패 사유가 표시됩니다. 일반 계정의 조회 대상은 `management.us-east-1.kiro.dev`와 `management.eu-central-1.kiro.dev`입니다. 둘 다 실패하면 프록시·승인된 CA·로그인 상태를 확인하세요. 인증 DB를 삭제하거나 TLS 검증을 끄지 마세요.
 

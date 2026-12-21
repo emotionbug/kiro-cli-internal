@@ -886,14 +886,6 @@ try {
     throw new Error("Plugin source version does not match pin");
   if (JSON.stringify(published.omp?.extensions) !== JSON.stringify(["./index.js"]))
     throw new Error("Plugin OMP extension entry changed");
-  // Apply in the disposable source tree, before computing the module closure.
-  const patch = path.join(repo, "build/omp-kiro.patch");
-  const patchSha256 = await digest(patch);
-  await run(path.join(gitRoot, "cmd/git.exe"), ["apply", "--no-index", "--whitespace=error", patch], {
-    cwd: source,
-    env: { ...process.env, GIT_CEILING_DIRECTORIES: work },
-    phase: "omp-kiro.patch",
-  });
   // The OMP extension, administrative CLI and private setup helper are the only
   // plugin execution entries. The upstream installer (setup.mjs) is not used.
   const pluginEntries = ["index.js", "auth-cli.mjs", "setup-device.mjs"];
@@ -910,7 +902,6 @@ try {
   await json(path.join(plugin, "package.json"), productionManifest);
   await json(path.join(plugin, "BUNDLE-PROJECTION.json"), {
     upstream: inputs.assets.plugin,
-    patchSha256,
     entries: pluginEntries,
     moduleClosure: [...pluginClosure.files].sort(ordinal),
     hostModules: [...pluginClosure.hostModules].sort(ordinal),
@@ -918,8 +909,6 @@ try {
       .map((file) => file.path)
       .filter((name) => !pluginShipped(name)),
     modifications: [
-      "index.js: Passession PSESS private catalog protocol",
-      "server/auth.mjs, server/catalog-refresh.mjs, server/profiles.mjs: independent regional profile discovery and safe diagnostics (build/omp-kiro.patch)",
       "Only the closure of the OMP extension, administrative CLI and private device-login helper, with docs, README and LICENSE, is shipped; setup.mjs, tests and development files are omitted",
       "package.json: removed scripts, devDependencies and the publish file list; @oh-my-pi/pi-ai remains a host-supplied optional peer",
     ],
@@ -1168,7 +1157,6 @@ try {
       plugin: {
         version: pluginPin.version,
         commit: pluginPin.commit,
-        patchSha256,
         root: "app/plugin/omp-kiro",
         extension: "app/plugin/omp-kiro/index.js",
         projection: "app/plugin/omp-kiro/BUNDLE-PROJECTION.json",

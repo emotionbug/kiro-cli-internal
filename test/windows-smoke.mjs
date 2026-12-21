@@ -455,7 +455,7 @@ async function qualify() {
     await start();
     await withPrivateDaemon(port, async (request) => {
       const setup = (operation, fields = {}) => request("provider_setup_request", { provider: "kiro-http", operation, ...fields });
-      async function signIn(expectRejection) {
+      async function signIn(expectRejection, selection = enterprise.selectedArn) {
         const { setupId, error } = await setup("start");
         assert.ok(setupId && !error);
         let previous;
@@ -489,7 +489,7 @@ async function qualify() {
         const verify = await next("verify");
         assert.equal(verify.url, enterprise.verificationUri);
         assert.equal(verify.code, enterprise.userCode);
-        await next("select", enterprise.selectedArn);
+        await next("select", selection);
         const done = await next("done");
         assert.ok(!done.refreshNeeded && !done.reason, "Expected usable models after sign-in");
       }
@@ -497,14 +497,26 @@ async function qualify() {
       await signIn(true);
       await signIn(false);
       assert.equal((await privateStatus("ui-office")).loggedIn, true);
+      const office = async () => JSON.parse(await checked(cmd("auth", ["accounts", "--json"]),
+        "Settings account selection")).accounts.find(({ name }) => name === "ui-office");
+      assert.equal((await office()).selectedArn, enterprise.selectedArn);
+      await signIn(false, "none");
+      const unselected = await office();
+      assert.equal(unselected.selectedArn, null);
+      assert.deepEqual(unselected.catalog.profiles.map(({ name }) => name).sort(), ["engineering", "finance"]);
       const ack = await request("refresh_providers_snapshot_request", { cwd: workspace, providers: ["kiro-http"] });
       assert.equal(ack.acknowledged, true);
       const models = await request("list_provider_models_request", { provider: "kiro-http", cwd: workspace });
-      assert.ok(!models.error && models.models.some((m) => m.id.endsWith("/office-catalog-model")));
+      assert.equal(models.error, null);
+      for (const profile of ["engineering", "finance"])
+        assert.ok(models.models.some(({ id }) => id === `kiro-ui-office-${profile}/office-catalog-model`));
     }, "mobile");
     await stop();
     await checked(cmd("auth", ["logout", "--account", "ui-office"]), "Settings fixture account logout");
-    Object.assign(report.providerSetup, { ordinaryInputsVisible: true, oidcRegistrationFailureIdentified: true, settingsLoginModelVisible: true });
+    Object.assign(report.providerSetup, {
+      ordinaryInputsVisible: true, oidcRegistrationFailureIdentified: true, settingsLoginModelVisible: true,
+      modelsWithoutDefault: true,
+    });
     const listing = JSON.parse(await checked(cmd("models", ["--account", "default", "--json"]), "Default account catalog"));
     assert.equal(listing.account, "default");
     assert.deepEqual(listing.providers.map(({ provider, models }) => [provider, models.map(({ id }) => id)]), [

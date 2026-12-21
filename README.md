@@ -12,7 +12,7 @@ Windows x64용 오프라인 설치 패키지입니다. **Passession 네이티브
 |---|---|
 | Passession 네이티브 앱·데몬 | [0.13.82](https://github.com/emotionbug/Passession/releases/tag/v0.13.82) 공식 Windows x64 구성요소 |
 | OMP standalone | [19.8.6](https://github.com/can1357/oh-my-pi/releases/tag/v19.8.6) |
-| `omp-kiro` HTTP 확장 | 0.9.1 ([`3cee11a`](https://github.com/emotionbug/omp-kiro/commit/3cee11ad829dc3786bcb46afb2fb185f5b03831a)), 열린 대화의 목록 갱신 및 리전별 프로필 자동 조회 패치 적용 |
+| `omp-kiro` HTTP 확장 | [0.9.2](https://github.com/emotionbug/omp-kiro/releases/tag/v0.9.2) ([`344de06`](https://github.com/emotionbug/omp-kiro/commit/344de0639086fe60583ea815e101f522055c609d)) 원본 코드 |
 | Node.js LTS | 26.13.1 |
 | Python 표준 라이브러리 | 3.15.2 |
 | ripgrep / jq | 15.2.0 / 1.8.2 |

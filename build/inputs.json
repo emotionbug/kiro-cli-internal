@@ -73,11 +73,11 @@
       "purpose": "Complete built-in provider registry, including dynamic-only providers; consumed as JSON, never executed"
     },
     "plugin": {
-      "version": "0.9.1",
+      "version": "0.9.2",
       "repository": "https://github.com/emotionbug/omp-kiro",
-      "commit": "3cee11ad829dc3786bcb46afb2fb185f5b03831a",
-      "url": "https://codeload.github.com/emotionbug/omp-kiro/tar.gz/3cee11ad829dc3786bcb46afb2fb185f5b03831a",
-      "sha256": "474559a3b10ea2b054bb40415ffbc38645a6ecca456f56f114f353f82b0d0ee2",
+      "commit": "344de0639086fe60583ea815e101f522055c609d",
+      "url": "https://codeload.github.com/emotionbug/omp-kiro/tar.gz/344de0639086fe60583ea815e101f522055c609d",
+      "sha256": "5478f6eb4b23674a7dd9bae8f8a707757a320900ec4a2ef7e49f6b848aec916d",
       "license": "Apache-2.0"
     },
     "node": {
